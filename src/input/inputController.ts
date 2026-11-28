@@ -48,6 +48,7 @@ export class InputController {
   private keys = new Set<string>();
   public dragBox: DragBoxState = { active: false, startX: 0, startY: 0, curX: 0, curY: 0 };
   public hoverWorldX = 640;
+  public touchOrderMode = false;
 
   private middleDragging = false;
   private middleLastClientX = 0;
@@ -55,6 +56,15 @@ export class InputController {
   private lmbDown = false;
   private lmbStartClientX = 0;
   private lmbStartClientY = 0;
+
+  // Touch state for mobile play
+  private touchActive = false;
+  private touchMoved = false;
+  private touchStartX = 0;
+  private touchStartY = 0;
+  private touchLastX = 0;
+  private longPressTimer: number | null = null;
+  private longPressFired = false;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -339,6 +349,140 @@ export class InputController {
       this.minimapDragging = true;
       this.panCameraFromMinimap(e.clientX);
     });
+
+    // Touch controls for Minimap (mobile pan across all 3 biomes)
+    this.minimap.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!this.cb.isInGame() || e.touches.length === 0) return;
+        e.preventDefault();
+        this.cb.onUnlockAudio();
+        this.panCameraFromMinimap(e.touches[0]!.clientX);
+      },
+      { passive: false },
+    );
+    this.minimap.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!this.cb.isInGame() || e.touches.length === 0) return;
+        e.preventDefault();
+        this.panCameraFromMinimap(e.touches[0]!.clientX);
+      },
+      { passive: false },
+    );
+
+    // Touch controls for main Battlefield Canvas:
+    // - Horizontal swipe pans camera smoothly
+    // - Tap inspects/selects units, civilians, fauna, veins, build nodes (or deploys targeted ability / touch order)
+    // - Long press (~380ms) issues Right-Click Move / Attack / Pheromone order!
+    this.canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        this.cb.onUnlockAudio();
+        if (!this.cb.isInGame() || e.touches.length !== 1) return;
+        const state = this.cb.getState();
+        if (state.paused || state.winner) return;
+
+        e.preventDefault();
+        const t = e.touches[0]!;
+        this.touchActive = true;
+        this.touchMoved = false;
+        this.longPressFired = false;
+        this.touchStartX = t.clientX;
+        this.touchStartY = t.clientY;
+        this.touchLastX = t.clientX;
+
+        const pos = this.clientToInternal(t.clientX, t.clientY);
+        this.hoverWorldX = pos.worldX;
+
+        if (this.longPressTimer !== null) window.clearTimeout(this.longPressTimer);
+        this.longPressTimer = window.setTimeout(() => {
+          if (!this.touchActive || this.touchMoved) return;
+          this.longPressFired = true;
+          const curState = this.cb.getState();
+          if (curState.playerFaction) {
+            const enemy = this.findUnitAt(
+              curState,
+              pos.worldX,
+              pos.iy,
+              curState.playerFaction === 'healthy' ? 'infected' : 'healthy',
+            );
+            issueRightClickOrder(curState, curState.playerFaction, pos.worldX, enemy ? enemy.id : null);
+            this.cb.onHudDirty();
+          }
+        }, 380);
+      },
+      { passive: false },
+    );
+
+    this.canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!this.touchActive || !this.cb.isInGame() || e.touches.length !== 1) return;
+        e.preventDefault();
+        const t = e.touches[0]!;
+        const dxTotal = Math.hypot(t.clientX - this.touchStartX, t.clientY - this.touchStartY);
+        if (dxTotal > 9) {
+          this.touchMoved = true;
+          if (this.longPressTimer !== null) {
+            window.clearTimeout(this.longPressTimer);
+            this.longPressTimer = null;
+          }
+        }
+        if (this.touchMoved) {
+          const dx = t.clientX - this.touchLastX;
+          this.touchLastX = t.clientX;
+          const cam = this.cb.getCamera();
+          const viewSpan = VIEW_W / cam.zoom;
+          cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x - dx * 1.15));
+        }
+      },
+      { passive: false },
+    );
+
+    this.canvas.addEventListener(
+      'touchend',
+      (e) => {
+        if (this.longPressTimer !== null) {
+          window.clearTimeout(this.longPressTimer);
+          this.longPressTimer = null;
+        }
+        if (!this.touchActive || !this.cb.isInGame()) return;
+        this.touchActive = false;
+
+        if (this.touchMoved || this.longPressFired) return;
+        const touch = e.changedTouches[0];
+        if (!touch) return;
+        const state = this.cb.getState();
+        if (state.paused || state.winner) return;
+
+        const pos = this.clientToInternal(touch.clientX, touch.clientY);
+        this.hoverWorldX = pos.worldX;
+
+        if (state.targetingAbility && state.playerFaction) {
+          triggerAbility(state, state.playerFaction, state.targetingAbility, pos.worldX, this.cb.getRng());
+          this.cb.onHudDirty();
+          return;
+        }
+
+        if (this.touchOrderMode && state.playerFaction) {
+          const enemy = this.findUnitAt(
+            state,
+            pos.worldX,
+            pos.iy,
+            state.playerFaction === 'healthy' ? 'infected' : 'healthy',
+          );
+          issueRightClickOrder(state, state.playerFaction, pos.worldX, enemy ? enemy.id : null);
+          this.touchOrderMode = false;
+          this.cb.onHudDirty();
+          return;
+        }
+
+        this.handleSingleClickInspect(state, pos.worldX, pos.iy, false);
+        this.cb.onHudDirty();
+      },
+      { passive: false },
+    );
   }
 
   public toggleZoom(): void {

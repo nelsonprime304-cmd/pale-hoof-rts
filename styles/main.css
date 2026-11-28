@@ -911,3 +911,195 @@ body.in-game #stage-wrap {
 .victory-stats b {
   color: var(--parchment);
 }
+
+#game-canvas,
+#minimap-canvas {
+  touch-action: none;
+}
+
+.mini-btn.active {
+  background: var(--blood-mid);
+  border-color: var(--blood-bright);
+  color: var(--parchment);
+  font-weight: 700;
+}
+
+/* ==================== MOBILE / TABLET RESPONSIVE LAYOUT ==================== */
+@media (max-width: 960px) {
+  #top-bar {
+    grid-template-columns: 1fr;
+    gap: 4px;
+    padding: 4px 6px;
+  }
+
+  .faction-strip {
+    justify-content: center;
+    gap: 4px;
+  }
+
+  .strip-title {
+    font-size: 9px;
+    padding: 2px 5px;
+  }
+
+  .stat-pill {
+    font-size: 10px;
+    padding: 2px 4px;
+  }
+
+  .clock-controls {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .bar-btn {
+    padding: 3px 6px;
+    font-size: 10px;
+  }
+
+  #bottom-dock {
+    grid-template-columns: 1fr;
+    gap: 5px;
+    padding: 5px 6px;
+    min-height: 0;
+    max-height: 44vh;
+    overflow-y: auto;
+  }
+
+  .dock-minimap {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .minimap-jumps {
+    grid-template-columns: 1fr;
+    width: 82px;
+    flex-shrink: 0;
+  }
+
+  #minimap-canvas {
+    width: 100%;
+    max-width: 260px;
+    height: 56px;
+  }
+
+  .cmd-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .cmd-grid.five-cols {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .stance-strip {
+    flex-wrap: wrap;
+  }
+
+  .stance-strip .hint {
+    display: none;
+  }
+
+  .dock-side {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+
+  .title-card,
+  .modal-card {
+    padding: 16px 14px;
+    max-height: 92vh;
+    overflow-y: auto;
+  }
+
+  .title-card h1 {
+    font-size: 32px;
+    letter-spacing: 0.14em;
+  }
+
+  .choice-row {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+
+  .manual-tabs {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .manual-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .title-actions,
+  .modal-actions {
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 960px) and (orientation: landscape) {
+  #top-bar {
+    grid-template-columns: 1fr auto 1fr;
+    padding: 2px 6px;
+  }
+
+  .stat-pill.base-hp {
+    display: none;
+  }
+
+  #bottom-dock {
+    grid-template-columns: 156px 1fr 164px;
+    max-height: 112px;
+    padding: 4px 6px;
+    overflow: hidden;
+  }
+
+  .dock-minimap {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .minimap-jumps {
+    grid-template-columns: repeat(3, 1fr);
+    width: 100%;
+  }
+
+  .jump-btn {
+    font-size: 8px;
+    padding: 1px 2px;
+  }
+
+  #minimap-canvas {
+    height: 46px;
+  }
+
+  .cmd-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 3px;
+  }
+
+  .cmd-btn {
+    padding: 2px 3px;
+  }
+
+  .cmd-btn .hk {
+    display: none;
+  }
+
+  .cmd-btn .lbl {
+    font-size: 9px;
+  }
+
+  .cmd-btn .cost {
+    font-size: 8px;
+  }
+
+  .dock-side {
+    grid-template-columns: 1fr;
+  }
+
+  .chronicle-panel {
+    display: none;
+  }
+}
+

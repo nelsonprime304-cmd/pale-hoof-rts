@@ -47,6 +47,8 @@ export interface HudCallbacks {
   isMuted: () => boolean;
   onSetMusicVol: (v: number) => void;
   onSetSfxVol: (v: number) => void;
+  isTouchOrderMode: () => boolean;
+  onToggleTouchOrderMode: () => void;
 }
 
 /**
@@ -342,6 +344,7 @@ export class HudController {
       Math.ceil(state.abilityCooldowns.burrow_eruption),
       Math.ceil(state.abilityCooldowns.miasma_cloud),
       state.chronicle[0]?.id ?? 0,
+      this.cb.isTouchOrderMode() ? 1 : 0,
     ].join('|');
 
     if (sig === this.lastHudSignature) return;
@@ -360,7 +363,7 @@ export class HudController {
       deck.innerHTML = `
         <div class="spectator-banner">
           <strong>MODO ESPECTADOR · IA vs IA</strong>
-          <span>Ambos comandantes RTS operan de forma autónoma. Haz clic en cualquier poni, civil, criatura del desierto o nodo para inspeccionar su mente en tiempo real.</span>
+          <span>Ambos comandantes RTS operan de forma autónoma. Toca o haz clic en cualquier poni, civil, criatura del desierto o nodo para inspeccionar su mente en tiempo real.</span>
         </div>`;
       return;
     }
@@ -420,6 +423,7 @@ export class HudController {
       .join('');
 
     const selectedCount = state.units.filter((u) => u.faction === faction && u.selected && u.hp > 0).length;
+    const orderActive = this.cb.isTouchOrderMode();
     const stanceRow =
       selectedCount > 0
         ? `<div class="stance-strip">
@@ -427,10 +431,12 @@ export class HudController {
             <button class="mini-btn" data-stance="advance">Avanzar</button>
             <button class="mini-btn" data-stance="hold">Mantener</button>
             <button class="mini-btn" data-stance="retreat">Retirada</button>
-            <span class="hint">Clic der: Mover / Atacar</span>
+            <button class="mini-btn ${orderActive ? 'active' : ''}" id="btn-touch-order">${orderActive ? 'TOCA DESTINO...' : 'Mover / Atacar'}</button>
           </div>`
         : `<div class="stance-strip">
-            <span>${faction === 'healthy' ? 'CONSEJO: Haz clic en un Nodo de piedra en el terreno para levantar Torres/Barricadas.' : 'CONSEJO: Clic der sin selección coloca Baliza de Feromona · Haz clic en Nodos para crecer Quistes/Madrigueras.'}</span>
+            <button class="mini-btn" id="btn-select-army">Selec. Ejército</button>
+            <button class="mini-btn ${orderActive ? 'active' : ''}" id="btn-touch-order">${faction === 'infected' ? (orderActive ? 'TOCA PARA FEROMONA...' : 'Baliza Feromona') : orderActive ? 'TOCA DESTINO...' : 'Orden Táctil'}</button>
+            <span class="hint">${faction === 'healthy' ? 'Toca un Nodo para Torres · Arrastra mapa para mover cámara' : 'Toca Nodos para Quistes · Mantén pulsado para Feromona'}</span>
           </div>`;
 
     deck.innerHTML = `
@@ -438,6 +444,18 @@ export class HudController {
       <div class="cmd-grid">${unitButtons}</div>
       <div class="ability-row">${abilityButtons}</div>
     `;
+
+    deck.querySelector('#btn-select-army')?.addEventListener('click', () => {
+      for (const u of state.units) {
+        u.selected = u.faction === faction && u.hp > 0 && u.kind !== 'sapper';
+      }
+      state.selectedNodeId = null;
+      this.forceRefresh();
+    });
+    deck.querySelector('#btn-touch-order')?.addEventListener('click', () => {
+      this.cb.onToggleTouchOrderMode();
+      this.forceRefresh();
+    });
 
     deck.querySelectorAll<HTMLButtonElement>('[data-train]').forEach((btn) => {
       btn.addEventListener('click', () => {

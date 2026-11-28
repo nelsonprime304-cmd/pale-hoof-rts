@@ -32,10 +32,23 @@ const audio = new GothicAudioEngine();
 let titlePanDir = 1;
 
 function resizeCanvas(): void {
-  const stage = mainCanvas.parentElement;
+  const stage = mainCanvas.parentElement as HTMLElement | null;
   if (!stage) return;
+
+  if (inGame) {
+    const topBar = document.getElementById('top-bar');
+    const bottomDock = document.getElementById('bottom-dock');
+    const topH = topBar ? Math.ceil(topBar.getBoundingClientRect().height) : 56;
+    const botH = bottomDock ? Math.ceil(bottomDock.getBoundingClientRect().height) : 120;
+    stage.style.top = `${topH}px`;
+    stage.style.bottom = `${botH}px`;
+  } else {
+    stage.style.top = '0px';
+    stage.style.bottom = '0px';
+  }
+
   const rect = stage.getBoundingClientRect();
-  // Keep exact 16:9 pixel-perfect aspect fit filling maximum PC viewport
+  // Keep exact 16:9 pixel-perfect aspect fit filling maximum available viewport
   const targetRatio = VIEW_W / VIEW_H;
   let w = Math.floor(rect.width);
   let h = Math.floor(rect.height);
@@ -45,8 +58,8 @@ function resizeCanvas(): void {
     h = Math.floor(w / targetRatio);
   }
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  mainCanvas.style.width = `${w}px`;
-  mainCanvas.style.height = `${h}px`;
+  mainCanvas.style.width = `${Math.max(240, w)}px`;
+  mainCanvas.style.height = `${Math.max(135, h)}px`;
   mainCanvas.width = Math.max(VIEW_W, Math.round(w * dpr));
   mainCanvas.height = Math.max(VIEW_H, Math.round(h * dpr));
 }
@@ -62,6 +75,7 @@ function startNewMatch(opts: {
   inGame = true;
   document.body.classList.add('in-game');
   resizeCanvas();
+  requestAnimationFrame(resizeCanvas);
   camera.zoom = 1;
   camera.shake = 0;
 
@@ -74,6 +88,8 @@ function startNewMatch(opts: {
     camera.x = 1480;
   }
 }
+
+let input!: InputController;
 
 const hud = new HudController({
   getState: () => state,
@@ -98,9 +114,13 @@ const hud = new HudController({
   isMuted: () => audio.isMuted(),
   onSetMusicVol: (v) => audio.setMusicVolume(v),
   onSetSfxVol: (v) => audio.setSfxVolume(v),
+  isTouchOrderMode: () => Boolean(input?.touchOrderMode),
+  onToggleTouchOrderMode: () => {
+    if (input) input.touchOrderMode = !input.touchOrderMode;
+  },
 });
 
-const input = new InputController(mainCanvas, minimapCanvas, {
+input = new InputController(mainCanvas, minimapCanvas, {
   getState: () => state,
   getCamera: () => camera,
   getRng: () => rng,
