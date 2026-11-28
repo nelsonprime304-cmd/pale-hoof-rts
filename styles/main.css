@@ -1048,10 +1048,19 @@ body.in-game #stage-wrap {
   }
 
   #bottom-dock {
-    grid-template-columns: 156px 1fr 164px;
-    max-height: 112px;
-    padding: 4px 6px;
-    overflow: hidden;
+    grid-template-columns: 150px 1fr 164px;
+    max-height: 126px;
+    padding: 3px 6px;
+    overflow-y: auto;
+  }
+
+  .dock-commands {
+    gap: 3px;
+    justify-content: flex-start;
+  }
+
+  .cmd-btn.ability-btn {
+    padding: 2px 5px;
   }
 
   .dock-minimap {
