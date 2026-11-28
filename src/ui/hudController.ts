@@ -1,0 +1,742 @@
+import {
+  ABILITY_SPECS,
+  AI_STATE_LABELS,
+  DIFFICULTY_MODS,
+  HEALTHY_TOWER_ORDER,
+  HEALTHY_UNIT_ORDER,
+  INFECTED_TOWER_ORDER,
+  INFECTED_UNIT_ORDER,
+  SCENARIO_CONFIGS,
+  TOWER_SPECS,
+  UNIT_SPECS,
+} from '../core/constants';
+import type { SeededRng } from '../core/rng';
+import type {
+  AbilityId,
+  CameraState,
+  DifficultyId,
+  GameMode,
+  ScenarioId,
+  TowerKind,
+  UnitKind,
+  WorldState,
+} from '../core/types';
+import {
+  canConstructTower,
+  canTrainUnit,
+  canTriggerAbility,
+  constructTower,
+  getFactionPop,
+  razeTower,
+  repairTower,
+  setSelectedStance,
+  trainUnit,
+  triggerAbility,
+  upgradeTower,
+} from '../sim/commands';
+import { executeQuarantineSacrifice } from '../sim/contagion';
+
+export interface HudCallbacks {
+  getState: () => WorldState;
+  getCamera: () => CameraState;
+  getRng: () => SeededRng;
+  onStartMatch: (opts: { mode: GameMode; scenario: ScenarioId; difficulty: DifficultyId }) => void;
+  onReturnTitle: () => void;
+  onToggleZoom: () => void;
+  onToggleMute: () => void;
+  isMuted: () => boolean;
+  onSetMusicVol: (v: number) => void;
+  onSetSfxVol: (v: number) => void;
+}
+
+/**
+ * Manages the entire Gothic RTS UI shell:
+ * - Animated Title & Skirmish Setup Screen
+ * - Compact Top Resource / Day-Night / Outbreak Phase / Tactical Pause Bar
+ * - Bottom Command Dock (Unit Recruitment, Commander Abilities, Build Node Menu, Individual Pony Inspector + Quarantine Purge, Event Chronicle)
+ * - Pause/Settings Modal, Field Manual (Grimorio de Cuarentena), and Victory/Defeat Report
+ */
+export class HudController {
+  private setupMode: GameMode = 'healthy';
+  private setupScenario: ScenarioId = 'first_outbreak';
+  private setupDifficulty: DifficultyId = 'cuarentena';
+  private manualTab: 'healthy' | 'infected' | 'towers' | 'controls' = 'healthy';
+  private lastHudSignature = '';
+
+  constructor(private cb: HudCallbacks) {
+    this.bindStaticButtons();
+    this.renderSetupSelection();
+    this.renderManualContent();
+  }
+
+  private el<T extends HTMLElement = HTMLElement>(id: string): T {
+    const node = document.getElementById(id);
+    if (!node) throw new Error(`Missing DOM element #${id}`);
+    return node as T;
+  }
+
+  private bindStaticButtons(): void {
+    // Title screen setup selectors
+    document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setupMode = btn.dataset.mode as GameMode;
+        this.renderSetupSelection();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-scenario]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setupScenario = btn.dataset.scenario as ScenarioId;
+        this.renderSetupSelection();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-difficulty]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setupDifficulty = btn.dataset.difficulty as DifficultyId;
+        this.renderSetupSelection();
+      });
+    });
+
+    this.el('btn-launch-game').addEventListener('click', () => {
+      this.el('title-screen').classList.add('hidden');
+      this.el('game-hud').classList.remove('hidden');
+      this.el('victory-modal').classList.add('hidden');
+      this.cb.onStartMatch({
+        mode: this.setupMode,
+        scenario: this.setupScenario,
+        difficulty: this.setupDifficulty,
+      });
+      this.forceRefresh();
+    });
+
+    this.el('btn-title-manual').addEventListener('click', () => {
+      this.el('manual-modal').classList.remove('hidden');
+    });
+
+    // Top bar controls
+    this.el('btn-tactical-pause').addEventListener('click', () => {
+      const s = this.cb.getState();
+      s.tacticalPause = !s.tacticalPause;
+      this.forceRefresh();
+    });
+    this.el('btn-speed').addEventListener('click', () => {
+      const s = this.cb.getState();
+      s.speed = s.speed === 1 ? 1.5 : s.speed === 1.5 ? 2 : 1;
+      this.forceRefresh();
+    });
+    this.el('btn-zoom').addEventListener('click', () => {
+      this.cb.onToggleZoom();
+      this.forceRefresh();
+    });
+    this.el('btn-mute').addEventListener('click', () => {
+      this.cb.onToggleMute();
+      this.forceRefresh();
+    });
+    this.el('btn-hud-manual').addEventListener('click', () => {
+      this.el('manual-modal').classList.remove('hidden');
+    });
+    this.el('btn-hud-pause').addEventListener('click', () => {
+      this.togglePauseModal();
+    });
+
+    // Biome quick-jump buttons above minimap
+    this.el('btn-jump-refugio').addEventListener('click', () => {
+      this.cb.getCamera().x = 0;
+    });
+    this.el('btn-jump-desierto').addEventListener('click', () => {
+      const cam = this.cb.getCamera();
+      cam.x = 1800 - (640 / cam.zoom) * 0.5;
+    });
+    this.el('btn-jump-nido').addEventListener('click', () => {
+      const cam = this.cb.getCamera();
+      cam.x = 3600 - 640 / cam.zoom;
+    });
+
+    // Pause Modal bindings
+    this.el('btn-resume').addEventListener('click', () => this.togglePauseModal(false));
+    this.el('btn-restart').addEventListener('click', () => {
+      this.togglePauseModal(false);
+      this.el('victory-modal').classList.add('hidden');
+      this.cb.onStartMatch({
+        mode: this.setupMode,
+        scenario: this.setupScenario,
+        difficulty: this.setupDifficulty,
+      });
+      this.forceRefresh();
+    });
+    this.el('btn-to-title').addEventListener('click', () => {
+      this.togglePauseModal(false);
+      this.el('victory-modal').classList.add('hidden');
+      this.el('game-hud').classList.add('hidden');
+      this.el('title-screen').classList.remove('hidden');
+      this.cb.onReturnTitle();
+    });
+
+    // Visual & Audio Settings sliders/toggles
+    this.el<HTMLInputElement>('set-music-vol').addEventListener('input', (e) => {
+      this.cb.onSetMusicVol(Number((e.target as HTMLInputElement).value));
+    });
+    this.el<HTMLInputElement>('set-sfx-vol').addEventListener('input', (e) => {
+      this.cb.onSetSfxVol(Number((e.target as HTMLInputElement).value));
+    });
+    this.el<HTMLInputElement>('set-dither').addEventListener('change', (e) => {
+      this.cb.getState().settings.ditherLighting = (e.target as HTMLInputElement).checked;
+    });
+    this.el<HTMLInputElement>('set-shake').addEventListener('change', (e) => {
+      this.cb.getState().settings.screenShake = (e.target as HTMLInputElement).checked;
+    });
+    this.el<HTMLInputElement>('set-gore').addEventListener('change', (e) => {
+      this.cb.getState().settings.highGore = (e.target as HTMLInputElement).checked;
+    });
+
+    // Manual modal tabs & close
+    document.querySelectorAll<HTMLButtonElement>('[data-manual-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.manualTab = btn.dataset.manualTab as HudController['manualTab'];
+        this.renderManualContent();
+      });
+    });
+    this.el('btn-close-manual').addEventListener('click', () => {
+      this.el('manual-modal').classList.add('hidden');
+    });
+
+    // Victory screen buttons
+    this.el('btn-victory-rematch').addEventListener('click', () => {
+      this.el('victory-modal').classList.add('hidden');
+      this.cb.onStartMatch({
+        mode: this.setupMode,
+        scenario: this.setupScenario,
+        difficulty: this.setupDifficulty,
+      });
+      this.forceRefresh();
+    });
+    this.el('btn-victory-title').addEventListener('click', () => {
+      this.el('victory-modal').classList.add('hidden');
+      this.el('game-hud').classList.add('hidden');
+      this.el('title-screen').classList.remove('hidden');
+      this.cb.onReturnTitle();
+    });
+  }
+
+  public togglePauseModal(force?: boolean): void {
+    const modal = this.el('pause-modal');
+    const state = this.cb.getState();
+    const show = force !== undefined ? force : modal.classList.contains('hidden');
+    modal.classList.toggle('hidden', !show);
+    state.paused = show;
+  }
+
+  private renderSetupSelection(): void {
+    document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === this.setupMode);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-scenario]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.scenario === this.setupScenario);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-difficulty]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.difficulty === this.setupDifficulty);
+    });
+    const sc = SCENARIO_CONFIGS[this.setupScenario];
+    const diff = DIFFICULTY_MODS[this.setupDifficulty];
+    const modeDesc =
+      this.setupMode === 'healthy'
+        ? 'Diriges el Refugio: gestiona civiles, extrae Ámbar en el Desierto, purga el contagio y destruye el Corazón del Nido.'
+        : this.setupMode === 'infected'
+          ? 'Diriges la Plaga: corrompe vetas, devora fauna y cadáveres, desata el frenesí nocturno y devora el Bastión del Refugio.'
+          : 'Modo Espectador IA vs IA: observa ambos bandos, civiles, fauna y mutaciones en tiempo real con control total de cámara.';
+    this.el('setup-summary').textContent = `${modeDesc} · ${sc.subtitle} (${diff.name}).`;
+  }
+
+  public forceRefresh(): void {
+    this.lastHudSignature = '';
+    this.updateHud();
+  }
+
+  /**
+   * Efficiently refreshes HUD values and rebuilds contextual action panels only when needed.
+   */
+  public updateHud(): void {
+    const state = this.cb.getState();
+    const cam = this.cb.getCamera();
+
+    // Top Resource & Status Telemetry (cheap text updates)
+    const hPop = getFactionPop(state, 'healthy');
+    const iPop = getFactionPop(state, 'infected');
+    this.el('hud-h-primary').textContent = `${Math.floor(state.healthyEco.primary)} (+${state.healthyEco.primaryRate}/s)`;
+    this.el('hud-h-secondary').textContent = `${Math.floor(state.healthyEco.secondary)}`;
+    this.el('hud-h-civs').textContent = `${state.stats.civiliansAlive} (${state.bunker.shelteredIds.length} Búnker)`;
+    this.el('hud-h-pop').textContent = `${hPop}/${state.healthyEco.populationCap}`;
+    this.el('hud-h-base').textContent = `${Math.ceil(state.healthyBase.hp)}/${state.healthyBase.maxHp}`;
+
+    this.el('hud-i-primary').textContent = `${Math.floor(state.infectedEco.primary)} (+${state.infectedEco.primaryRate}/s)`;
+    this.el('hud-i-secondary').textContent = `${Math.floor(state.infectedEco.secondary)} (${state.myceliumPercent}%)`;
+    this.el('hud-i-pop').textContent = `${iPop}/${state.infectedEco.populationCap}`;
+    this.el('hud-i-base').textContent = `${Math.ceil(state.infectedBase.hp)}/${state.infectedBase.maxHp}`;
+
+    // Day/Night, Phase & Weather indicator
+    const phaseRoman = ['I', 'II', 'III', 'IV'][state.outbreakPhase - 1] ?? 'I';
+    const weatherLabel =
+      state.weather === 'sandstorm'
+        ? '🌪 TORMENTA DE ARENA'
+        : state.weather === 'spore_rain'
+          ? '☣ LLUVIA DE ESPORAS'
+          : state.isNight
+            ? '☾ LUNA DE SANGRE'
+            : '☀ CENIZA DESPEJADA';
+    this.el('hud-day-phase').textContent = `DÍA ${state.dayNumber} · FASE ${phaseRoman}`;
+    this.el('hud-weather').textContent = weatherLabel;
+    this.el('hud-weather').className = `weather-tag ${
+      state.weather === 'spore_rain' || state.isNight
+        ? 'danger'
+        : state.weather === 'sandstorm'
+          ? 'warn'
+          : ''
+    }`;
+
+    this.el('btn-tactical-pause').textContent = state.tacticalPause ? '▶ REANUDAR' : '⏸ PAUSA [ESP]';
+    this.el('btn-tactical-pause').classList.toggle('active', state.tacticalPause);
+    this.el('btn-speed').textContent = `${state.speed}×`;
+    this.el('btn-zoom').textContent = `ZOOM ${cam.zoom}×`;
+    this.el('btn-mute').textContent = this.cb.isMuted() ? '🔇' : '🔊';
+
+    // Show Victory / Defeat chronicle modal once match ends
+    if (state.winner && this.el('victory-modal').classList.contains('hidden')) {
+      this.showVictoryReport(state);
+    }
+
+    // Build signature to avoid thrashing DOM buttons every frame
+    const selectedCount = state.units.filter((u) => u.selected && u.hp > 0).length;
+    const inspectedUnit =
+      state.inspected.kind === 'unit'
+        ? state.units.find((u) => u.id === state.inspected.id)
+        : null;
+    const inspectedNode =
+      state.selectedNodeId !== null
+        ? state.buildNodes.find((n) => n.id === state.selectedNodeId)
+        : null;
+
+    const sig = [
+      state.mode,
+      state.outbreakPhase,
+      Math.floor(state.healthyEco.primary / 5),
+      Math.floor(state.healthyEco.secondary / 5),
+      Math.floor(state.infectedEco.primary / 5),
+      Math.floor(state.infectedEco.secondary / 5),
+      hPop,
+      iPop,
+      selectedCount,
+      state.selectedNodeId ?? 'none',
+      inspectedNode?.tower?.kind ?? 'empty',
+      inspectedNode?.tower?.level ?? 0,
+      Math.floor((inspectedNode?.tower?.hp ?? 0) / 25),
+      state.inspected.kind ?? 'none',
+      state.inspected.id,
+      inspectedUnit?.state ?? '',
+      Math.floor((inspectedUnit?.viralLoad ?? 0) / 5),
+      Math.floor((inspectedUnit?.hp ?? 0) / 10),
+      Math.floor((inspectedUnit?.morale ?? 0) / 10),
+      state.targetingAbility ?? 'none',
+      Math.ceil(state.abilityCooldowns.evacuation_bell),
+      Math.ceil(state.abilityCooldowns.incendiary_purge),
+      Math.ceil(state.abilityCooldowns.solar_flare),
+      Math.ceil(state.abilityCooldowns.hysteria_shriek),
+      Math.ceil(state.abilityCooldowns.burrow_eruption),
+      Math.ceil(state.abilityCooldowns.miasma_cloud),
+      state.chronicle[0]?.id ?? 0,
+    ].join('|');
+
+    if (sig === this.lastHudSignature) return;
+    this.lastHudSignature = sig;
+
+    this.renderCommandDeck(state);
+    this.renderInspector(state);
+    this.renderChronicle(state);
+  }
+
+  private renderCommandDeck(state: WorldState): void {
+    const deck = this.el('hud-command-deck');
+    const faction = state.playerFaction;
+
+    if (!faction) {
+      deck.innerHTML = `
+        <div class="spectator-banner">
+          <strong>MODO ESPECTADOR · IA vs IA</strong>
+          <span>Ambos comandantes RTS operan de forma autónoma. Haz clic en cualquier poni, civil, criatura del desierto o nodo para inspeccionar su mente en tiempo real.</span>
+        </div>`;
+      return;
+    }
+
+    // If a Tactical Build Node is selected, show the Node Construction / Upgrade menu!
+    if (state.selectedNodeId !== null) {
+      const node = state.buildNodes.find((n) => n.id === state.selectedNodeId);
+      if (node) {
+        this.renderNodeBuildMenu(deck, state, node);
+        return;
+      }
+    }
+
+    // Otherwise show asymmetric Unit Recruitment + Commander Abilities + Selected Squad Stances!
+    const unitOrder = faction === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
+    const abilities: AbilityId[] =
+      faction === 'healthy'
+        ? ['evacuation_bell', 'incendiary_purge', 'solar_flare']
+        : ['hysteria_shriek', 'burrow_eruption', 'miasma_cloud'];
+
+    const pSym = faction === 'healthy' ? 'Sum' : 'Bio';
+    const sSym = faction === 'healthy' ? 'Ámb' : 'Esp';
+
+    const unitButtons = unitOrder
+      .map((kind) => {
+        const spec = UNIT_SPECS[kind];
+        const check = canTrainUnit(state, faction, kind);
+        const locked = state.outbreakPhase < spec.unlockPhase;
+        const costTxt =
+          spec.costSecondary > 0
+            ? `${spec.costPrimary}${pSym} · ${spec.costSecondary}${sSym}`
+            : `${spec.costPrimary}${pSym}`;
+        return `
+          <button class="cmd-btn ${spec.isHero ? 'hero-btn' : ''} ${!check.ok ? 'disabled' : ''}"
+            data-train="${kind}" title="${spec.name}: ${spec.role}${check.reason ? ` (${check.reason})` : ''}">
+            <span class="hk">[${spec.hotkey}]</span>
+            <span class="lbl">${spec.shortName}</span>
+            <span class="cost">${locked ? `FASE ${spec.unlockPhase}` : costTxt}</span>
+          </button>`;
+      })
+      .join('');
+
+    const abilityButtons = abilities
+      .map((abId) => {
+        const spec = ABILITY_SPECS[abId];
+        const check = canTriggerAbility(state, faction, abId);
+        const cd = Math.ceil(state.abilityCooldowns[abId]);
+        const activeTarget = state.targetingAbility === abId;
+        return `
+          <button class="cmd-btn ability-btn ${activeTarget ? 'targeting' : ''} ${!check.ok ? 'disabled' : ''}"
+            data-ability="${abId}" title="${spec.name}: ${spec.description}">
+            <span class="hk">[${spec.hotkey}]</span>
+            <span class="lbl">${spec.shortName}</span>
+            <span class="cost">${cd > 0 ? `${cd}s` : `${spec.costPrimary}${pSym}${spec.costSecondary ? `·${spec.costSecondary}${sSym}` : ''}`}</span>
+          </button>`;
+      })
+      .join('');
+
+    const selectedCount = state.units.filter((u) => u.faction === faction && u.selected && u.hp > 0).length;
+    const stanceRow =
+      selectedCount > 0
+        ? `<div class="stance-strip">
+            <span>Escuadrón (${selectedCount}):</span>
+            <button class="mini-btn" data-stance="advance">Avanzar</button>
+            <button class="mini-btn" data-stance="hold">Mantener</button>
+            <button class="mini-btn" data-stance="retreat">Retirada</button>
+            <span class="hint">Clic der: Mover / Atacar</span>
+          </div>`
+        : `<div class="stance-strip">
+            <span>${faction === 'healthy' ? 'CONSEJO: Haz clic en un Nodo de piedra en el terreno para levantar Torres/Barricadas.' : 'CONSEJO: Clic der sin selección coloca Baliza de Feromona · Haz clic en Nodos para crecer Quistes/Madrigueras.'}</span>
+          </div>`;
+
+    deck.innerHTML = `
+      ${stanceRow}
+      <div class="cmd-grid">${unitButtons}</div>
+      <div class="ability-row">${abilityButtons}</div>
+    `;
+
+    deck.querySelectorAll<HTMLButtonElement>('[data-train]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        trainUnit(state, faction, btn.dataset.train as UnitKind, this.cb.getRng());
+        this.forceRefresh();
+      });
+    });
+    deck.querySelectorAll<HTMLButtonElement>('[data-ability]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const abId = btn.dataset.ability as AbilityId;
+        const spec = ABILITY_SPECS[abId];
+        if (spec.needsTargetX) {
+          state.targetingAbility = state.targetingAbility === abId ? null : abId;
+        } else {
+          triggerAbility(state, faction, abId, 1800, this.cb.getRng());
+        }
+        this.forceRefresh();
+      });
+    });
+    deck.querySelectorAll<HTMLButtonElement>('[data-stance]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setSelectedStance(state, faction, btn.dataset.stance as 'advance' | 'hold' | 'retreat');
+        this.forceRefresh();
+      });
+    });
+  }
+
+  private renderNodeBuildMenu(
+    deck: HTMLElement,
+    state: WorldState,
+    node: WorldState['buildNodes'][number],
+  ): void {
+    const faction = state.playerFaction!;
+    const pSym = faction === 'healthy' ? 'Sum' : 'Bio';
+    const sSym = faction === 'healthy' ? 'Ámb' : 'Esp';
+
+    if (node.tower) {
+      const t = node.tower;
+      const spec = TOWER_SPECS[t.kind];
+      const own = t.faction === faction;
+      const upCostP = Math.round(spec.costPrimary * 0.8);
+      const upCostS = Math.round(spec.costSecondary * 0.8 + 18);
+
+      deck.innerHTML = `
+        <div class="stance-strip">
+          <strong>${node.label} · ${spec.name} (Nv.${t.level})</strong>
+          <button class="mini-btn" id="btn-close-node">Volver [ESC]</button>
+        </div>
+        <div class="node-manage">
+          <div class="node-desc">${spec.description} · Salud: ${Math.ceil(t.hp)}/${t.maxHp}</div>
+          <div class="node-actions">
+            ${
+              own
+                ? `
+                <button class="cmd-btn ${t.level >= 2 ? 'disabled' : ''}" id="btn-node-upgrade">
+                  <span class="lbl">${t.level >= 2 ? 'NIVEL MÁX' : 'MEJORAR NV.II'}</span>
+                  <span class="cost">${upCostP}${pSym} · ${upCostS}${sSym}</span>
+                </button>
+                <button class="cmd-btn ${t.hp >= t.maxHp ? 'disabled' : ''}" id="btn-node-repair">
+                  <span class="lbl">REPARAR</span>
+                  <span class="cost">25${pSym}</span>
+                </button>
+                <button class="cmd-btn danger-btn" id="btn-node-raze">
+                  <span class="lbl">DEMOLER</span>
+                  <span class="cost">+40% ${pSym}</span>
+                </button>`
+                : `<span class="enemy-note">Estructura enemiga — destrúyela para reclamar este nodo táctico.</span>`
+            }
+          </div>
+        </div>
+      `;
+
+      deck.querySelector('#btn-close-node')?.addEventListener('click', () => {
+        state.selectedNodeId = null;
+        this.forceRefresh();
+      });
+      deck.querySelector('#btn-node-upgrade')?.addEventListener('click', () => {
+        upgradeTower(state, faction, node.id);
+        this.forceRefresh();
+      });
+      deck.querySelector('#btn-node-repair')?.addEventListener('click', () => {
+        repairTower(state, faction, node.id);
+        this.forceRefresh();
+      });
+      deck.querySelector('#btn-node-raze')?.addEventListener('click', () => {
+        razeTower(state, faction, node.id);
+        this.forceRefresh();
+      });
+      return;
+    }
+
+    // Empty tactical node -> offer all 5 asymmetric towers for this faction!
+    const towerOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
+    const btns = towerOrder
+      .map((kind) => {
+        const spec = TOWER_SPECS[kind];
+        const check = canConstructTower(state, faction, node.id, kind);
+        return `
+          <button class="cmd-btn ${!check.ok ? 'disabled' : ''}" data-build="${kind}"
+            title="${spec.name}: ${spec.description}${check.reason ? ` (${check.reason})` : ''}">
+            <span class="hk">[${spec.hotkey}]</span>
+            <span class="lbl">${spec.shortName}</span>
+            <span class="cost">${spec.costPrimary}${pSym} · ${spec.costSecondary}${sSym}</span>
+          </button>`;
+      })
+      .join('');
+
+    deck.innerHTML = `
+      <div class="stance-strip">
+        <strong>CONSTRUIR EN: ${node.label}</strong>
+        <button class="mini-btn" id="btn-close-node">Volver [ESC]</button>
+      </div>
+      <div class="cmd-grid five-cols">${btns}</div>
+    `;
+
+    deck.querySelector('#btn-close-node')?.addEventListener('click', () => {
+      state.selectedNodeId = null;
+      this.forceRefresh();
+    });
+    deck.querySelectorAll<HTMLButtonElement>('[data-build]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        constructTower(state, faction, node.id, btn.dataset.build as TowerKind);
+        this.forceRefresh();
+      });
+    });
+  }
+
+  private renderInspector(state: WorldState): void {
+    const box = this.el('hud-inspector');
+    const ins = state.inspected;
+
+    if (ins.kind === 'unit') {
+      const u = state.units.find((x) => x.id === ins.id && x.hp > 0);
+      if (u) {
+        const spec = UNIT_SPECS[u.kind];
+        const aiText = AI_STATE_LABELS[u.state] ?? u.state;
+        const canPurge =
+          state.playerFaction === 'healthy' && u.faction === 'healthy' && u.viralLoad >= 25;
+        const viralClass = u.viralLoad >= 65 ? 'viral-crit' : u.viralLoad >= 30 ? 'viral-warn' : '';
+        box.innerHTML = `
+          <div class="ins-header ${u.faction}">
+            <strong>${u.name}</strong>
+            <span>${spec.stageLabel}</span>
+          </div>
+          <div class="ins-state">IA: <em>${aiText}</em></div>
+          <div class="ins-bars">
+            <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((u.hp / u.maxHp) * 100)}%"></i></div><b>${Math.ceil(u.hp)}/${u.maxHp}</b></div>
+            ${
+              u.faction === 'healthy'
+                ? `<div class="bar-row"><span>MORAL</span><div class="bar morale"><i style="width:${Math.round(u.morale)}%"></i></div><b>${Math.round(u.morale)}%</b></div>
+                   <div class="bar-row ${viralClass}"><span>VIRUS</span><div class="bar viral"><i style="width:${Math.round(u.viralLoad)}%"></i></div><b>${Math.round(u.viralLoad)}%</b></div>`
+                : `<div class="bar-row"><span>ALERTA</span><b>${u.alerted ? (u.frenzyTimer > 0 ? '¡FRENESÍ!' : 'DEPREDADOR') : 'INOFENSIVO (NIDO)'}</b></div>
+                   <div class="bar-row"><span>BAJAS</span><b>${u.kills}</b></div>`
+            }
+          </div>
+          ${
+            canPurge
+              ? `<button class="purge-btn" id="btn-quarantine-purge">[X] SACRIFICIO DE CUARENTENA</button>`
+              : `<div class="ins-desc">${spec.role}</div>`
+          }
+        `;
+        box.querySelector('#btn-quarantine-purge')?.addEventListener('click', () => {
+          executeQuarantineSacrifice(state, u.id, this.cb.getRng());
+          this.forceRefresh();
+        });
+        return;
+      }
+    }
+
+    if (ins.kind === 'civilian') {
+      const c = state.civilians.find((x) => x.id === ins.id);
+      if (c) {
+        box.innerHTML = `
+          <div class="ins-header healthy"><strong>${c.name}</strong><span>Civil del Refugio</span></div>
+          <div class="ins-state">Rutina: <em>${AI_STATE_LABELS[c.state] ?? c.state}</em></div>
+          <div class="ins-bars">
+            <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((c.hp / c.maxHp) * 100)}%"></i></div><b>${Math.ceil(c.hp)}/${c.maxHp}</b></div>
+            <div class="bar-row"><span>PÁNICO</span><div class="bar viral"><i style="width:${Math.round(c.panic)}%"></i></div><b>${Math.round(c.panic)}%</b></div>
+          </div>
+          <div class="ins-desc">Al juntar cajas produce Suministros. Huye al Búnker si se acercan infectados.</div>
+        `;
+        return;
+      }
+    }
+
+    if (ins.kind === 'fauna') {
+      const f = state.fauna.find((x) => x.id === ins.id);
+      if (f) {
+        box.innerHTML = `
+          <div class="ins-header neutral"><strong>${f.name}</strong><span>Fauna del Desierto</span></div>
+          <div class="ins-state">Instinto: <em>${AI_STATE_LABELS[f.state] ?? f.state}</em></div>
+          <div class="ins-bars">
+            <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((f.hp / f.maxHp) * 100)}%"></i></div><b>${Math.ceil(f.hp)}/${f.maxHp}</b></div>
+          </div>
+          <div class="ins-desc">Otorga +${f.biomassValue} Biomasa si es cazada por Infectados.</div>
+        `;
+        return;
+      }
+    }
+
+    if (ins.kind === 'vein') {
+      const v = state.veins.find((x) => x.id === ins.id);
+      if (v) {
+        box.innerHTML = `
+          <div class="ins-header neutral"><strong>${v.corrupted ? 'Veta Corrupta (Esporas)' : 'Veta de Cristal Ámbar'}</strong><span>Desierto Neutral</span></div>
+          <div class="ins-state">${v.corrupted ? 'Generando Esporas y Micelio' : `Reserva: ${Math.ceil(v.amberRemaining)}/${v.amberMax}`}</div>
+          <div class="ins-desc">${v.corrupted ? 'Infectada por un Tejedor de Esporas.' : 'Los Zapadores extraen Ámbar; los Tejedores pueden corromperla.'}</div>
+        `;
+        return;
+      }
+    }
+
+    // Default inspector summary
+    box.innerHTML = `
+      <div class="ins-header neutral"><strong>INSPECTOR TÁCTICO</strong><span>3 Biomas Vivos</span></div>
+      <div class="ins-desc">
+        Haz clic en cualquier poni sano, civil del fondo, fauna del desierto o infectado para ver su IA individual, Carga Viral y Moral en vivo.
+      </div>
+    `;
+  }
+
+  private renderChronicle(state: WorldState): void {
+    const list = this.el('hud-chronicle');
+    list.innerHTML = state.chronicle
+      .slice(0, 4)
+      .map((entry) => `<div class="chron-item ${entry.severity}">${entry.text}</div>`)
+      .join('');
+  }
+
+  private showVictoryReport(state: WorldState): void {
+    const modal = this.el('victory-modal');
+    const isHealthyWin = state.winner === 'healthy';
+    this.el('victory-title').textContent = isHealthyWin
+      ? 'CUARENTENA VICTORIOSA · EL NIDO ARDE'
+      : 'EL REFUGIO HA CAÍDO · TRIUNFO DE LA PLAGA';
+    this.el('victory-title').className = isHealthyWin ? 'win-healthy' : 'win-infected';
+    this.el('victory-reason').textContent = state.victoryReason ?? '';
+
+    const s = state.stats;
+    const mins = Math.floor(state.time / 60);
+    const secs = Math.floor(state.time % 60)
+      .toString()
+      .padStart(2, '0');
+
+    this.el('victory-stats').innerHTML = `
+      <div><span>Duración</span><b>${mins}:${secs} (Día ${state.dayNumber})</b></div>
+      <div><span>Fase Máxima</span><b>Fase ${s.maxPhaseReached}</b></div>
+      <div><span>Civiles Supervivientes</span><b>${s.civiliansAlive} / 12 (${s.civiliansLost} perdidos)</b></div>
+      <div><span>Infectados Purgados</span><b>${s.infectedSlain}</b></div>
+      <div><span>Bajas del Refugio</span><b>${s.healthyLost}</b></div>
+      <div><span>Mutaciones en Vivo</span><b>${s.liveMutations}</b></div>
+      <div><span>Sacrificios de Cuarentena</span><b>${s.quarantineExecutions}</b></div>
+      <div><span>Cadáveres Incinerados</span><b>${s.corpsesIncinerated}</b></div>
+      <div><span>Ámbar / Biomasa</span><b>${Math.round(s.amberHarvested)} / ${Math.round(s.biomassHarvested)}</b></div>
+      <div><span>Torres Levantadas</span><b>${s.towersBuilt}</b></div>
+    `;
+
+    modal.classList.remove('hidden');
+  }
+
+  private renderManualContent(): void {
+    document.querySelectorAll<HTMLButtonElement>('[data-manual-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.manualTab === this.manualTab);
+    });
+    const body = this.el('manual-body');
+
+    if (this.manualTab === 'healthy' || this.manualTab === 'infected') {
+      const list = this.manualTab === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
+      body.innerHTML = `<div class="manual-grid">${list
+        .map((k) => {
+          const u = UNIT_SPECS[k];
+          return `<div class="manual-card">
+            <div class="mc-head"><strong>${u.name}</strong><span>${u.stageLabel}</span></div>
+            <p>${u.description}</p>
+            <div class="mc-stats">HP ${u.maxHp} · Daño ${u.attackDamage} · Arm ${u.armor} · Fase ${u.unlockPhase}</div>
+          </div>`;
+        })
+        .join('')}</div>`;
+    } else if (this.manualTab === 'towers') {
+      const all = [...HEALTHY_TOWER_ORDER, ...INFECTED_TOWER_ORDER];
+      body.innerHTML = `<div class="manual-grid">${all
+        .map((k) => {
+          const t = TOWER_SPECS[k];
+          return `<div class="manual-card">
+            <div class="mc-head"><strong>${t.name}</strong><span>${t.faction === 'healthy' ? 'Refugio' : 'Nido'}</span></div>
+            <p>${t.description}</p>
+            <div class="mc-stats">HP ${t.maxHp} · Alcance ${t.attackRange} · Fase ${t.unlockPhase}</div>
+          </div>`;
+        })
+        .join('')}</div>`;
+    } else {
+      body.innerHTML = `
+        <div class="controls-doc">
+          <div><strong>Cámara y Biomas:</strong> <code>WASD</code> / <code>← →</code> / Arrastre con botón central / Clic o arrastre en el Minimapa · <code>F1</code> Refugio, <code>F2</code> Desierto, <code>F3</code> Nido · Rueda o <code>Z</code> Zoom 1×/2×.</div>
+          <div><strong>Órdenes RTS:</strong> <code>Clic Izq</code> seleccionar o inspeccionar cualquier poni/civil/nodo · <code>Arrastre Izq</code> caja de escuadrón · <code>Clic Der</code> mover, enfocar fuego o colocar Baliza de Feromona (Infectados).</div>
+          <div><strong>Tiempo y Cuarentena:</strong> <code>Espacio</code> Pausa Táctica (puedes construir, dar órdenes e inspeccionar síntomas en pausa) · <code>[</code> / <code>]</code> Velocidad · <code>X</code> Sacrificio de Cuarentena en un poni sano con ≥25% Carga Viral.</div>
+          <div><strong>Atajos de Combate:</strong> <code>1–8</code> Reclutar unidades · <code>Q / W / E</code> Habilidades de Comandante · <code>ESC</code> Menú / Cancelar.</div>
+          <div><strong>Ecosistema Vivo:</strong> En el Refugio los civiles comen, charlan y juntan cajas (+Suministros), pero huyen al Búnker si se acercan infectados. En el Desierto hay vetas de Ámbar y fauna (escorpiones, escarabajos, buitres carroñeros). En el Nido, los infectados tranquilos parecen inofensivos (chocan contra muros y hacen payasadas) hasta que huelen presa o cae la Luna de Sangre.</div>
+        </div>`;
+    }
+  }
+}

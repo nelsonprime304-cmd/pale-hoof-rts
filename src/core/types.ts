@@ -1,0 +1,578 @@
+export type Faction = 'healthy' | 'infected' | 'neutral';
+export type PlayableFaction = 'healthy' | 'infected';
+export type GameMode = 'healthy' | 'infected' | 'spectator';
+export type BiomeId = 'refugio' | 'desierto' | 'nido';
+export type ScenarioId = 'first_outbreak' | 'blood_moon_siege' | 'total_collapse';
+export type DifficultyId = 'supervivencia' | 'cuarentena' | 'pesadilla';
+export type WeatherType = 'clear' | 'sandstorm' | 'spore_rain';
+export type PonyTribe = 'earth' | 'pegasus' | 'unicorn' | 'chimera';
+
+export type HealthyUnitKind =
+  | 'sapper'
+  | 'guard'
+  | 'crossbow'
+  | 'pegasus_lancer'
+  | 'medic'
+  | 'purifier'
+  | 'hero_dawn'
+  | 'hero_crown';
+
+export type InfectedUnitKind =
+  | 'erratic'
+  | 'spore_weaver'
+  | 'winged_stalker'
+  | 'bloater'
+  | 'ripper'
+  | 'howler'
+  | 'apex_moth'
+  | 'apex_chimera';
+
+export type UnitKind = HealthyUnitKind | InfectedUnitKind;
+
+export type HealthyTowerKind =
+  | 'barricade'
+  | 'watchtower'
+  | 'medbay'
+  | 'pyre_beacon'
+  | 'siege_mortar';
+
+export type InfectedTowerKind =
+  | 'bone_wall'
+  | 'bile_cyst'
+  | 'brood_burrow'
+  | 'spore_stalk'
+  | 'siege_hive';
+
+export type TowerKind = HealthyTowerKind | InfectedTowerKind;
+
+export type UnitStance = 'advance' | 'hold' | 'retreat' | 'harvest';
+
+export type UnitAIState =
+  | 'idle'
+  | 'moving'
+  | 'fighting'
+  | 'kiting'
+  | 'diving'
+  | 'mining'
+  | 'returning_ore'
+  | 'healing'
+  | 'purging'
+  | 'corrupting_vein'
+  | 'feeding'
+  | 'panicking'
+  | 'wall_bonking'
+  | 'clowning'
+  | 'corpse_poking'
+  | 'stumble_wander'
+  | 'frenzy'
+  | 'mutating';
+
+export type CivilianAIState =
+  | 'eating'
+  | 'hauling_crates'
+  | 'chatting'
+  | 'patrol_worry'
+  | 'fleeing_to_bunker'
+  | 'sheltered'
+  | 'emerging'
+  | 'dead';
+
+export type FaunaKind = 'ash_beetle' | 'amber_scorpion' | 'carrion_vulture';
+
+export type FaunaAIState =
+  | 'foraging'
+  | 'guarding'
+  | 'circling'
+  | 'scavenging'
+  | 'fleeing'
+  | 'attacking';
+
+export type AbilityId =
+  | 'evacuation_bell'
+  | 'incendiary_purge'
+  | 'solar_flare'
+  | 'hysteria_shriek'
+  | 'burrow_eruption'
+  | 'miasma_cloud';
+
+export interface UnitSpec {
+  kind: UnitKind;
+  faction: PlayableFaction;
+  name: string;
+  shortName: string;
+  tribe: PonyTribe;
+  stageLabel: string;
+  role: string;
+  description: string;
+  hotkey: string;
+  costPrimary: number; // Supplies (healthy) or Biomass (infected)
+  costSecondary: number; // Amber (healthy) or Spores (infected)
+  trainTime: number;
+  unlockPhase: number; // 1..4
+  isHero?: boolean;
+  isFlying?: boolean;
+  maxHp: number;
+  armor: number;
+  speed: number;
+  attackDamage: number;
+  attackRange: number;
+  attackCooldown: number;
+  armorPen: number;
+  viralInflict: number; // Viral load injected per hit
+  sightRange: number;
+  radius: number;
+  biomassValue: number;
+  moraleAura?: number;
+  canHitAir?: boolean;
+  canHeal?: boolean;
+  canMine?: boolean;
+  canCorruptVein?: boolean;
+  rupturesOnDeath?: boolean;
+  fearAura?: number;
+  lightRadius?: number;
+}
+
+export interface TowerSpec {
+  kind: TowerKind;
+  faction: PlayableFaction;
+  name: string;
+  shortName: string;
+  description: string;
+  hotkey: string;
+  costPrimary: number;
+  costSecondary: number;
+  unlockPhase: number;
+  maxHp: number;
+  armor: number;
+  attackDamage: number;
+  attackRange: number;
+  attackCooldown: number;
+  canHitAir: boolean;
+  isWall?: boolean;
+  healRate?: number;
+  purgeRate?: number;
+  incinerateRadius?: number;
+  sporeRadius?: number;
+  spawnKind?: InfectedUnitKind;
+  spawnInterval?: number;
+  splashRadius?: number;
+  lightRadius: number;
+  viralInflict?: number;
+  isSiege?: boolean;
+}
+
+export interface AbilitySpec {
+  id: AbilityId;
+  faction: PlayableFaction;
+  name: string;
+  shortName: string;
+  hotkey: string;
+  description: string;
+  costPrimary: number;
+  costSecondary: number;
+  cooldown: number;
+  needsTargetX: boolean;
+  radius: number;
+}
+
+export interface CombatUnit {
+  id: number;
+  name: string;
+  kind: UnitKind;
+  faction: PlayableFaction;
+  tribe: PonyTribe;
+  x: number;
+  z: number; // Depth band [0..1] for 2.5D dispersion & draw order
+  altitude: number; // 0 = ground, >0 = flying height in px
+  vx: number;
+  vz: number;
+  facing: 1 | -1;
+  hp: number;
+  maxHp: number;
+  morale: number; // 0..100
+  viralLoad: number; // 0..100 (healthy only; triggers mutation at 100)
+  mutationTimer: number; // >0 while violently transforming
+  state: UnitAIState;
+  stance: UnitStance;
+  selected: boolean;
+  orderX: number | null;
+  orderTargetId: number | null;
+  orderNodeId: number | null;
+  attackTimer: number;
+  animTime: number;
+  animPhase: number;
+  stateTimer: number;
+  coughTimer: number;
+  hitFlash: number;
+  frenzyTimer: number;
+  carryOre: number;
+  carryMax: number;
+  targetVeinId: number | null;
+  bonkWallX: number | null; // For idle infected wall-bonking in Nest biome
+  bonkCooldown: number;
+  coatColor: string;
+  coatDark: string;
+  maneColor: string;
+  eyeColor: string;
+  kills: number;
+  alerted: boolean; // For infected: switches from "seemingly harmless" to lethal
+  diveState: 'cruising' | 'diving' | 'recovering';
+  speechGlyph: string | null;
+  speechTimer: number;
+}
+
+export interface CivilianPony {
+  id: number;
+  name: string;
+  tribe: PonyTribe;
+  x: number;
+  z: number; // Background depth behind combat plane
+  facing: 1 | -1;
+  hp: number;
+  maxHp: number;
+  viralLoad: number;
+  panic: number; // 0..100
+  state: CivilianAIState;
+  stateTimer: number;
+  targetX: number;
+  carryingCrate: boolean;
+  partnerId: number | null;
+  coatColor: string;
+  coatDark: string;
+  maneColor: string;
+  animTime: number;
+  speechGlyph: string | null;
+  speechTimer: number;
+  sheltered: boolean;
+}
+
+export interface DesertFauna {
+  id: number;
+  kind: FaunaKind;
+  name: string;
+  x: number;
+  z: number;
+  altitude: number;
+  vx: number;
+  facing: 1 | -1;
+  hp: number;
+  maxHp: number;
+  state: FaunaAIState;
+  homeX: number;
+  targetX: number;
+  stateTimer: number;
+  attackTimer: number;
+  animTime: number;
+  biomassValue: number;
+  hitFlash: number;
+}
+
+export interface MineralVein {
+  id: number;
+  x: number;
+  z: number;
+  amberRemaining: number;
+  amberMax: number;
+  corrupted: boolean;
+  corruptProgress: number; // 0..100
+  sporeTickTimer: number;
+  pulsePhase: number;
+}
+
+export interface BuildNode {
+  id: number;
+  x: number;
+  biome: BiomeId;
+  label: string;
+  tower: TowerStructure | null;
+}
+
+export interface TowerStructure {
+  id: number;
+  nodeId: number;
+  kind: TowerKind;
+  faction: PlayableFaction;
+  x: number;
+  hp: number;
+  maxHp: number;
+  level: 1 | 2;
+  attackTimer: number;
+  spawnTimer: number;
+  auraTimer: number;
+  hitFlash: number;
+  animTime: number;
+}
+
+export interface MainBase {
+  faction: PlayableFaction;
+  name: string;
+  x: number;
+  hp: number;
+  maxHp: number;
+  attackTimer: number;
+  hitFlash: number;
+  lightRadius: number;
+}
+
+export interface SanctuaryBunker {
+  x: number;
+  doorOpen: number; // 0..1 animation state
+  shelteredIds: number[];
+  alarmTimer: number;
+}
+
+export interface Corpse {
+  id: number;
+  x: number;
+  z: number;
+  faction: Faction;
+  tribe: PonyTribe | 'fauna';
+  coatColor: string;
+  biomassRemaining: number;
+  decayTimer: number;
+  reanimateProgress: number; // 0..100 when on mycelium / spore rain
+  incinerated: boolean;
+  burnedTimer: number;
+}
+
+export interface Projectile {
+  id: number;
+  faction: PlayableFaction;
+  kind: 'bolt' | 'beam' | 'mortar' | 'bile' | 'spore_pod' | 'fire_bomb';
+  x: number;
+  y: number; // vertical screen/world height above ground
+  z: number;
+  vx: number;
+  vy: number;
+  gravity: number;
+  targetX: number;
+  targetY: number;
+  targetId: number | null;
+  damage: number;
+  armorPen: number;
+  viralInflict: number;
+  splashRadius: number;
+  canHitAir: boolean;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
+export interface Particle {
+  x: number;
+  y: number; // height above ground
+  z: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  kind: 'blood' | 'gore' | 'spore' | 'spark' | 'smoke' | 'fire' | 'dust' | 'bone' | 'cough' | 'heal';
+}
+
+export interface GoreDecal {
+  x: number;
+  z: number;
+  kind: 'blood_pool' | 'viscera' | 'scorch' | 'bile_stain' | 'bone_bits';
+  size: number;
+  seed: number;
+  alpha: number;
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+export interface PheromoneBeacon {
+  id: number;
+  x: number;
+  kind: 'hunt' | 'swarm' | 'feast';
+  life: number;
+  maxLife: number;
+}
+
+export interface ActiveZoneEffect {
+  id: number;
+  kind: 'incendiary_fire' | 'miasma_cloud' | 'solar_ward';
+  x: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  tickTimer: number;
+}
+
+export interface BackgroundProp {
+  kind:
+    | 'campfire'
+    | 'mess_table'
+    | 'crate_stack'
+    | 'lantern_post'
+    | 'quarantine_sign'
+    | 'sanctuary_house'
+    | 'desert_ribcage'
+    | 'ruined_wagon'
+    | 'desert_spire'
+    | 'ruin_wall'
+    | 'flesh_arch'
+    | 'hanging_cocoon'
+    | 'bone_pile';
+  x: number;
+  z: number;
+  variant: number;
+  shakeTimer: number;
+}
+
+export interface ChronicleEntry {
+  id: number;
+  time: number;
+  text: string;
+  severity: 'info' | 'warn' | 'danger' | 'horror';
+}
+
+export interface SoundEvent {
+  kind:
+    | 'crossbow'
+    | 'melee_clang'
+    | 'flesh_tear'
+    | 'bite'
+    | 'pustule_burst'
+    | 'mortar_boom'
+    | 'beam_purge'
+    | 'cough'
+    | 'mutation'
+    | 'wall_bonk'
+    | 'clown_giggle'
+    | 'civilian_panic'
+    | 'evacuation_bell'
+    | 'hysteria_shriek'
+    | 'fire_purge'
+    | 'build_wood'
+    | 'build_flesh'
+    | 'mine_clink'
+    | 'heal_chime'
+    | 'quarantine_exec'
+    | 'ui_click'
+    | 'phase_shift';
+  x: number;
+  volume?: number;
+}
+
+export interface MatchStats {
+  healthyTrained: number;
+  infectedSpawned: number;
+  healthyLost: number;
+  infectedSlain: number;
+  civiliansAlive: number;
+  civiliansLost: number;
+  liveMutations: number;
+  quarantineExecutions: number;
+  corpsesIncinerated: number;
+  amberHarvested: number;
+  biomassHarvested: number;
+  veinsCorrupted: number;
+  towersBuilt: number;
+  maxPhaseReached: number;
+}
+
+export interface FactionEconomy {
+  primary: number; // Supplies (healthy) or Biomass (infected)
+  secondary: number; // Amber (healthy) or Spores (infected)
+  primaryRate: number;
+  secondaryRate: number;
+  populationCap: number;
+}
+
+export interface CameraState {
+  x: number; // Left edge of viewport in world pixel units
+  zoom: 1 | 2;
+  shake: number;
+  shakeX: number;
+  shakeY: number;
+}
+
+export interface SelectionInspection {
+  kind: 'unit' | 'civilian' | 'fauna' | 'node' | 'vein' | 'base' | null;
+  id: number;
+}
+
+export interface WorldState {
+  seed: number;
+  mode: GameMode;
+  playerFaction: PlayableFaction | null;
+  scenario: ScenarioId;
+  difficulty: DifficultyId;
+  time: number; // Elapsed sim seconds
+  tick: number;
+  paused: boolean;
+  tacticalPause: boolean;
+  speed: 1 | 1.5 | 2;
+  dayNumber: number;
+  dayTime: number; // 0..1 (0.0=dawn, 0.25=noon, 0.55=dusk, 0.78=midnight)
+  isNight: boolean;
+  darkness: number; // 0 (full day) .. 1 (deep blood-moon night)
+  outbreakPhase: 1 | 2 | 3 | 4;
+  weather: WeatherType;
+  weatherTimer: number;
+  weatherIntensity: number;
+
+  // Mycelium ground coverage (0..1 per segment across world width)
+  myceliumGrid: number[];
+  myceliumPercent: number;
+
+  // Factions & Main Bases
+  healthyEco: FactionEconomy;
+  infectedEco: FactionEconomy;
+  healthyBase: MainBase;
+  infectedBase: MainBase;
+  bunker: SanctuaryBunker;
+
+  // Ability cooldowns
+  abilityCooldowns: Record<AbilityId, number>;
+  targetingAbility: AbilityId | null;
+
+  // Entities
+  nextEntityId: number;
+  units: CombatUnit[];
+  civilians: CivilianPony[];
+  fauna: DesertFauna[];
+  veins: MineralVein[];
+  buildNodes: BuildNode[];
+  corpses: Corpse[];
+  projectiles: Projectile[];
+  particles: Particle[];
+  decals: GoreDecal[];
+  floatingTexts: FloatingText[];
+  beacons: PheromoneBeacon[];
+  zoneEffects: ActiveZoneEffect[];
+  props: BackgroundProp[];
+
+  // AI commander timers
+  healthyAiTimer: number;
+  infectedAiTimer: number;
+  ambientWaveTimer: number;
+
+  // Inspection & UI feedback
+  selectedNodeId: number | null;
+  inspected: SelectionInspection;
+  chronicle: ChronicleEntry[];
+  soundQueue: SoundEvent[];
+  stats: MatchStats;
+
+  // Visual / audio user settings
+  settings: {
+    ditherLighting: boolean;
+    screenShake: boolean;
+    highGore: boolean;
+  };
+
+  // Victory / defeat
+  winner: PlayableFaction | null;
+  victoryReason: string | null;
+}

@@ -1,0 +1,431 @@
+import { BIOME_DESIERTO_END, BIOME_REFUGIO_END } from '../core/constants';
+import type { SoundEvent, WorldState } from '../core/types';
+
+/**
+ * Spatial Gothic-Organic Procedural Web Audio Engine (Zero external asset dependencies).
+ * - Smoothly crossfades 3 distinct biome ambiences as the camera pans:
+ *   Refugio (hearth fire + low wood/murmur) | Desierto (howling sand wind) | Nido (wet organic pulse).
+ * - Adaptive Dark Gothic Soundtrack (D harmonic minor organ/cello drone + sparse mournful bells + night war-drums).
+ * - Full visceral SFX bank stereo-panned and distance-attenuated relative to camera position.
+ */
+export class GothicAudioEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+  private ambGain: GainNode | null = null;
+
+  private refugioGain: GainNode | null = null;
+  private desertGain: GainNode | null = null;
+  private nestGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+
+  private initialized = false;
+  private muted = false;
+  private musicVolume = 0.45;
+  private sfxVolume = 0.72;
+  private musicTimer = 0;
+  private noteIndex = 0;
+
+  unlock(): void {
+    if (this.initialized) {
+      if (this.ctx?.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      return;
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    this.ctx = ctx;
+
+    this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = this.muted ? 0 : 0.82;
+    this.masterGain.connect(ctx.destination);
+
+    this.musicGain = ctx.createGain();
+    this.musicGain.gain.value = this.musicVolume;
+    this.musicGain.connect(this.masterGain);
+
+    this.sfxGain = ctx.createGain();
+    this.sfxGain.gain.value = this.sfxVolume;
+    this.sfxGain.connect(this.masterGain);
+
+    this.ambGain = ctx.createGain();
+    this.ambGain.gain.value = 0.36;
+    this.ambGain.connect(this.masterGain);
+
+    this.noiseBuffer = this.createNoiseBuffer(ctx, 2.5);
+    this.setupBiomeAmbience(ctx);
+    this.initialized = true;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.82, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  setMusicVolume(v: number): void {
+    this.musicVolume = Math.max(0, Math.min(1, v));
+    if (this.musicGain && this.ctx) {
+      this.musicGain.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  setSfxVolume(v: number): void {
+    this.sfxVolume = Math.max(0, Math.min(1, v));
+    if (this.sfxGain && this.ctx) {
+      this.sfxGain.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  private createNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buf;
+  }
+
+  private setupBiomeAmbience(ctx: AudioContext): void {
+    if (!this.ambGain || !this.noiseBuffer) return;
+
+    // 1. Refugio: Warm low campfire crackle & sheltering hearth hum
+    const refSrc = ctx.createBufferSource();
+    refSrc.buffer = this.noiseBuffer;
+    refSrc.loop = true;
+    const refFilter = ctx.createBiquadFilter();
+    refFilter.type = 'bandpass';
+    refFilter.frequency.value = 340;
+    refFilter.Q.value = 1.4;
+    this.refugioGain = ctx.createGain();
+    this.refugioGain.gain.value = 0.28;
+    refSrc.connect(refFilter);
+    refFilter.connect(this.refugioGain);
+    this.refugioGain.connect(this.ambGain);
+    refSrc.start();
+
+    // 2. Desierto Neutral: Dry hollow sweeping canyon wind
+    const desSrc = ctx.createBufferSource();
+    desSrc.buffer = this.noiseBuffer;
+    desSrc.loop = true;
+    const desFilter = ctx.createBiquadFilter();
+    desFilter.type = 'bandpass';
+    desFilter.frequency.value = 620;
+    desFilter.Q.value = 3.2;
+    const desLfo = ctx.createOscillator();
+    desLfo.frequency.value = 0.16;
+    const desLfoGain = ctx.createGain();
+    desLfoGain.gain.value = 220;
+    desLfo.connect(desLfoGain);
+    desLfoGain.connect(desFilter.frequency);
+    this.desertGain = ctx.createGain();
+    this.desertGain.gain.value = 0.0;
+    desSrc.connect(desFilter);
+    desFilter.connect(this.desertGain);
+    this.desertGain.connect(this.ambGain);
+    desSrc.start();
+    desLfo.start();
+
+    // 3. Zona Infectada (El Nido): Deep throbbing organic rumble + wet resonance
+    const nestOsc = ctx.createOscillator();
+    nestOsc.type = 'sawtooth';
+    nestOsc.frequency.value = 46;
+    const nestFilter = ctx.createBiquadFilter();
+    nestFilter.type = 'lowpass';
+    nestFilter.frequency.value = 120;
+    const nestLfo = ctx.createOscillator();
+    nestLfo.frequency.value = 0.85;
+    const nestLfoGain = ctx.createGain();
+    nestLfoGain.gain.value = 45;
+    nestLfo.connect(nestLfoGain);
+    nestLfoGain.connect(nestFilter.frequency);
+    this.nestGain = ctx.createGain();
+    this.nestGain.gain.value = 0.0;
+    nestOsc.connect(nestFilter);
+    nestFilter.connect(this.nestGain);
+    this.nestGain.connect(this.ambGain);
+    nestOsc.start();
+    nestLfo.start();
+  }
+
+  /**
+   * Called once per animation frame: updates biome spatial ambience, adaptive gothic music,
+   * and drains all SoundEvents emitted by the simulation!
+   */
+  update(state: WorldState, camCenterX: number, dt: number): void {
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') {
+      state.soundQueue.length = 0;
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+
+    // 1. Crossfade 3-Biome spatial ambient layers smoothly by camera X!
+    const refWeight = Math.max(0, Math.min(1, 1 - (camCenterX - (BIOME_REFUGIO_END - 240)) / 420));
+    const nestWeight = Math.max(0, Math.min(1, (camCenterX - (BIOME_DESIERTO_END - 220)) / 420));
+    const desWeight = Math.max(0, 1 - refWeight - nestWeight);
+    const stormBoost = state.weather === 'sandstorm' ? 1.85 : 1.0;
+
+    this.refugioGain?.gain.setTargetAtTime(refWeight * 0.32, now, 0.25);
+    this.desertGain?.gain.setTargetAtTime(desWeight * 0.42 * stormBoost, now, 0.25);
+    this.nestGain?.gain.setTargetAtTime(nestWeight * 0.36, now, 0.25);
+
+    // 2. Adaptive Gothic Soundtrack (D harmonic minor mournful strings/organ + combat war drums)
+    if (!state.paused) {
+      this.musicTimer -= dt;
+      if (this.musicTimer <= 0) {
+        const fightingUnits = state.units.filter((u) => u.state === 'fighting' || u.state === 'frenzy').length;
+        const intense = state.isNight || fightingUnits >= 4 || state.outbreakPhase >= 3;
+        this.musicTimer = intense ? 1.45 : 2.3;
+        this.playGothicMusicStep(intense, state.isNight);
+      }
+    }
+
+    // 3. Play queued SoundEvents spatially panned to camera!
+    for (const ev of state.soundQueue) {
+      this.playSoundEvent(ev, camCenterX);
+    }
+    state.soundQueue.length = 0;
+  }
+
+  private playGothicMusicStep(intense: boolean, isNight: boolean): void {
+    if (!this.ctx || !this.musicGain) return;
+    const now = this.ctx.currentTime;
+    // D harmonic minor gothic intervals: D2, F2, G2, A2, Bb2, C#3, D3, A1
+    const bassNotes = [73.42, 73.42, 87.31, 69.3, 82.41, 65.41, 58.27, 55.0];
+    const leadNotes = [293.66, 349.23, 329.63, 277.18, 293.66, 440.0, 466.16, 329.63];
+
+    const step = this.noteIndex % bassNotes.length;
+    this.noteIndex += 1;
+
+    // Dark bowed cello / funeral organ drone
+    const drone = this.ctx.createOscillator();
+    drone.type = 'sawtooth';
+    drone.frequency.value = bassNotes[step]! * (isNight ? 0.5 : 1);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = intense ? 320 : 210;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(intense ? 0.16 : 0.11, now + 0.4);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
+    drone.connect(lp);
+    lp.connect(g);
+    g.connect(this.musicGain);
+    drone.start(now);
+    drone.stop(now + 2.5);
+
+    // Sparse mournful gothic bell / cathedral chime on alternating beats
+    if (step % 2 === 0) {
+      const bell = this.ctx.createOscillator();
+      bell.type = 'triangle';
+      bell.frequency.value = leadNotes[step]!;
+      const bg = this.ctx.createGain();
+      bg.gain.setValueAtTime(0.001, now);
+      bg.gain.linearRampToValueAtTime(0.07, now + 0.04);
+      bg.gain.exponentialRampToValueAtTime(0.001, now + 2.1);
+      bell.connect(bg);
+      bg.connect(this.musicGain);
+      bell.start(now);
+      bell.stop(now + 2.2);
+    }
+
+    // Low war drum pulse during Night or intense combat
+    if (intense) {
+      const drum = this.ctx.createOscillator();
+      drum.type = 'sine';
+      drum.frequency.setValueAtTime(92, now);
+      drum.frequency.exponentialRampToValueAtTime(34, now + 0.24);
+      const dg = this.ctx.createGain();
+      dg.gain.setValueAtTime(0.24, now);
+      dg.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+      drum.connect(dg);
+      dg.connect(this.musicGain);
+      drum.start(now);
+      drum.stop(now + 0.34);
+    }
+  }
+
+  private playSoundEvent(ev: SoundEvent, camCenterX: number): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const dist = Math.abs(ev.x - camCenterX);
+    const globalSound =
+      ev.kind === 'evacuation_bell' ||
+      ev.kind === 'hysteria_shriek' ||
+      ev.kind === 'ui_click' ||
+      ev.kind === 'phase_shift';
+
+    const atten = globalSound ? 1 : Math.max(0, 1 - dist / 760);
+    if (atten <= 0.04) return;
+
+    const vol = atten * (ev.volume ?? 1);
+    const panVal = globalSound ? 0 : Math.max(-0.85, Math.min(0.85, (ev.x - camCenterX) / 420));
+
+    const out = this.ctx.createGain();
+    out.gain.value = vol;
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = panVal;
+      out.connect(panner);
+      panner.connect(this.sfxGain);
+    } else {
+      out.connect(this.sfxGain);
+    }
+
+    const now = this.ctx.currentTime;
+    switch (ev.kind) {
+      case 'crossbow':
+        this.tone(out, 'triangle', 460, 130, 0.09, 0.22);
+        this.noiseBurst(out, 1800, 0.06, 0.14);
+        break;
+      case 'melee_clang':
+        this.tone(out, 'square', 920, 410, 0.11, 0.14);
+        this.tone(out, 'triangle', 1420, 620, 0.13, 0.12);
+        break;
+      case 'flesh_tear':
+      case 'bite':
+        this.noiseBurst(out, 520, 0.14, 0.26);
+        this.tone(out, 'sawtooth', 165, 58, 0.14, 0.2);
+        break;
+      case 'pustule_burst':
+        this.noiseBurst(out, 360, 0.28, 0.38);
+        this.tone(out, 'sawtooth', 140, 36, 0.28, 0.3);
+        break;
+      case 'mortar_boom':
+        this.noiseBurst(out, 190, 0.45, 0.48);
+        this.tone(out, 'sine', 115, 28, 0.45, 0.46);
+        break;
+      case 'beam_purge':
+        this.tone(out, 'sawtooth', 520, 260, 0.24, 0.18);
+        this.tone(out, 'triangle', 780, 440, 0.22, 0.14);
+        break;
+      case 'cough':
+        this.noiseBurst(out, 740, 0.09, 0.18);
+        this.tone(out, 'sawtooth', 190, 110, 0.09, 0.12);
+        break;
+      case 'mutation':
+        this.tone(out, 'sawtooth', 95, 310, 0.42, 0.28);
+        this.noiseBurst(out, 420, 0.45, 0.34);
+        break;
+      case 'wall_bonk':
+        // Distinct hollow stone *TOC!* when goofy idle infected bonk their heads on walls!
+        this.tone(out, 'triangle', 210, 74, 0.12, 0.34);
+        this.noiseBurst(out, 480, 0.07, 0.16);
+        break;
+      case 'clown_giggle':
+        // Uncanny warped staccato descending giggle
+        this.tone(out, 'triangle', 540, 390, 0.07, 0.16, 0);
+        this.tone(out, 'triangle', 480, 310, 0.08, 0.16, 0.09);
+        this.tone(out, 'triangle', 420, 250, 0.09, 0.14, 0.19);
+        break;
+      case 'civilian_panic':
+        this.tone(out, 'sawtooth', 620, 410, 0.22, 0.18);
+        break;
+      case 'evacuation_bell':
+        // Deep bronze gothic church bell toll!
+        this.tone(out, 'sine', 293.66, 290, 1.4, 0.34, 0);
+        this.tone(out, 'triangle', 587.3, 580, 0.9, 0.16, 0);
+        this.tone(out, 'sine', 293.66, 290, 1.4, 0.3, 0.55);
+        break;
+      case 'hysteria_shriek': {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(340, now);
+        osc.frequency.linearRampToValueAtTime(940, now + 0.22);
+        osc.frequency.exponentialRampToValueAtTime(220, now + 0.85);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.01, now);
+        g.gain.linearRampToValueAtTime(0.24, now + 0.08);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+        osc.connect(g);
+        g.connect(out);
+        osc.start(now);
+        osc.stop(now + 0.92);
+        break;
+      }
+      case 'fire_purge':
+        this.noiseBurst(out, 420, 0.65, 0.36);
+        this.tone(out, 'sine', 150, 42, 0.45, 0.3);
+        break;
+      case 'build_wood':
+        this.tone(out, 'triangle', 260, 120, 0.1, 0.24, 0);
+        this.tone(out, 'triangle', 320, 150, 0.1, 0.22, 0.11);
+        break;
+      case 'build_flesh':
+        this.noiseBurst(out, 320, 0.24, 0.28);
+        this.tone(out, 'sine', 125, 62, 0.25, 0.26);
+        break;
+      case 'mine_clink':
+        this.tone(out, 'square', 1320, 880, 0.06, 0.09);
+        break;
+      case 'heal_chime':
+        this.tone(out, 'sine', 523, 659, 0.22, 0.12);
+        break;
+      case 'quarantine_exec':
+        this.noiseBurst(out, 980, 0.14, 0.34);
+        this.tone(out, 'sine', 140, 40, 0.2, 0.32);
+        break;
+      case 'phase_shift':
+        this.tone(out, 'sawtooth', 146.8, 110, 0.9, 0.22);
+        this.tone(out, 'triangle', 220, 164.8, 0.9, 0.18);
+        break;
+      case 'ui_click':
+        this.tone(out, 'triangle', 420, 260, 0.04, 0.12);
+        break;
+    }
+  }
+
+  private tone(
+    dest: AudioNode,
+    type: OscillatorType,
+    f0: number,
+    f1: number,
+    dur: number,
+    gainAmt: number,
+    delay = 0,
+  ): void {
+    if (!this.ctx) return;
+    const t0 = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, t0);
+    g.gain.linearRampToValueAtTime(gainAmt, t0 + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+
+  private noiseBurst(dest: AudioNode, freq: number, dur: number, gainAmt: number): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.value = freq;
+    flt.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(gainAmt, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(flt);
+    flt.connect(g);
+    g.connect(dest);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+  }
+}

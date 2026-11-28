@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PALE HOOF: LAST QUARANTINE — MLP Infection Tower vs Tower RTS</title>
+    <meta
+      name="description"
+      content="RTS asimétrico Tower vs Tower en pixel art HD gótico y sangriento de My Little Pony Infection AU: Ponis Sanos del Refugio vs Plaga Infectada a lo largo de tres biomas vivos."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23120d0e'/%3E%3Cpath d='M4 3h8v7l-2 3H6l-2-3V3z' fill='%23c8bca8'/%3E%3Crect x='5' y='6' width='2' height='2' fill='%238f2424'/%3E%3Crect x='9' y='6' width='2' height='2' fill='%238f2424'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles/main.css" />
+  </head>
+  <body>
+    <main id="app-shell">
+      <!-- TOP GOTHIC RESOURCE & TELEMETRY BAR (shown in-game) -->
+      <div id="game-hud" class="hidden">
+        <header id="top-bar">
+          <section class="faction-strip healthy-strip" aria-label="Recursos Ponis Sanos">
+            <div class="strip-title">REFUGIO</div>
+            <div class="stat-pill" title="Suministros producidos por los civiles del Refugio (frena si huyen al Búnker)">
+              <span>SUM</span><b id="hud-h-primary">0</b>
+            </div>
+            <div class="stat-pill amber" title="Cristal Ámbar extraído por Zapadores en el Desierto Neutral">
+              <span>ÁMBAR</span><b id="hud-h-secondary">0</b>
+            </div>
+            <div class="stat-pill" title="Civiles vivos en el Refugio y refugiados en el Búnker Seguro">
+              <span>CIVILES</span><b id="hud-h-civs">12</b>
+            </div>
+            <div class="stat-pill" title="Población militar del Refugio">
+              <span>TROPAS</span><b id="hud-h-pop">0/28</b>
+            </div>
+            <div class="stat-pill base-hp" title="Integridad del Bastión del Refugio">
+              <span>BASTIÓN</span><b id="hud-h-base">2600</b>
+            </div>
+          </section>
+
+          <section class="center-clock" aria-label="Reloj y Fase del Brote">
+            <div class="clock-readout">
+              <strong id="hud-day-phase">DÍA 1 · FASE I</strong>
+              <span id="hud-weather" class="weather-tag">☀ CENIZA DESPEJADA</span>
+            </div>
+            <div class="clock-controls">
+              <button id="btn-tactical-pause" class="bar-btn" title="Pausa Táctica (Espacio)">⏸ PAUSA [ESP]</button>
+              <button id="btn-speed" class="bar-btn" title="Velocidad de simulación">1×</button>
+              <button id="btn-zoom" class="bar-btn" title="Zoom entero pixel-perfect (Z o Rueda)">ZOOM 1×</button>
+              <button id="btn-mute" class="bar-btn" title="Silenciar audio">🔊</button>
+              <button id="btn-hud-manual" class="bar-btn" title="Grimorio de Cuarentena y Controles">MANUAL</button>
+              <button id="btn-hud-pause" class="bar-btn" title="Menú y Ajustes (ESC)">MENÚ</button>
+            </div>
+          </section>
+
+          <section class="faction-strip infected-strip" aria-label="Recursos Plaga Infectada">
+            <div class="stat-pill base-hp" title="Integridad del Corazón del Nido">
+              <span>NIDO</span><b id="hud-i-base">2800</b>
+            </div>
+            <div class="stat-pill" title="Tamaño de la horda infectada">
+              <span>HORDA</span><b id="hud-i-pop">0/34</b>
+            </div>
+            <div class="stat-pill spore" title="Esporas y cobertura de Micelio en el mapa">
+              <span>ESPORAS</span><b id="hud-i-secondary">0</b>
+            </div>
+            <div class="stat-pill blood" title="Biomasa cosechada de cadáveres, fauna del desierto y bajas">
+              <span>BIO</span><b id="hud-i-primary">0</b>
+            </div>
+            <div class="strip-title">PLAGA</div>
+          </section>
+        </header>
+
+        <!-- BOTTOM COMMAND DOCK -->
+        <footer id="bottom-dock">
+          <div class="dock-minimap">
+            <div class="minimap-jumps">
+              <button id="btn-jump-refugio" class="jump-btn" title="Ir al Refugio (F1)">F1 · REFUGIO</button>
+              <button id="btn-jump-desierto" class="jump-btn" title="Ir al Desierto Neutral (F2)">F2 · DESIERTO</button>
+              <button id="btn-jump-nido" class="jump-btn" title="Ir a la Zona Infectada (F3)">F3 · NIDO</button>
+            </div>
+            <canvas id="minimap-canvas" width="276" height="74"></canvas>
+          </div>
+
+          <div id="hud-command-deck" class="dock-commands"></div>
+
+          <div class="dock-side">
+            <div id="hud-inspector" class="inspector-panel"></div>
+            <div id="hud-chronicle" class="chronicle-panel"></div>
+          </div>
+        </footer>
+      </div>
+
+      <!-- FULL VIEWPORT PIXEL-ART BATTLEFIELD STAGE -->
+      <div id="stage-wrap">
+        <canvas id="game-canvas" width="1280" height="720"></canvas>
+      </div>
+
+      <!-- GOTHIC TITLE & SKIRMISH SETUP OVERLAY (over live 3-biome panorama!) -->
+      <section id="title-screen" class="overlay-screen">
+        <div class="title-card">
+          <div class="title-crest">REGISTRO DE CUARENTENA · EQUESTRIA POST-BROTE</div>
+          <h1>PALE HOOF</h1>
+          <div class="title-sub">LAST QUARANTINE · TOWER VS TOWER RTS</div>
+
+          <div class="setup-grid">
+            <div class="setup-group">
+              <label>FACCIÓN Y MODO</label>
+              <div class="choice-row">
+                <button class="choice-btn active" data-mode="healthy">PONIS SANOS (REFUGIO)</button>
+                <button class="choice-btn" data-mode="infected">PLAGA INFECTADA (NIDO)</button>
+                <button class="choice-btn" data-mode="spectator">ESPECTADOR IA vs IA</button>
+              </div>
+            </div>
+
+            <div class="setup-group">
+              <label>ESCENARIO DEL BROTE</label>
+              <div class="choice-row">
+                <button class="choice-btn active" data-scenario="first_outbreak">DÍA 1 · CONTAGIO</button>
+                <button class="choice-btn" data-scenario="blood_moon_siege">LUNA DE SANGRE</button>
+                <button class="choice-btn" data-scenario="total_collapse">COLAPSO TOTAL</button>
+              </div>
+            </div>
+
+            <div class="setup-group">
+              <label>RIGOR DE LA IA</label>
+              <div class="choice-row">
+                <button class="choice-btn" data-difficulty="supervivencia">SUPERVIVENCIA</button>
+                <button class="choice-btn active" data-difficulty="cuarentena">CUARENTENA</button>
+                <button class="choice-btn" data-difficulty="pesadilla">PESADILLA</button>
+              </div>
+            </div>
+          </div>
+
+          <p id="setup-summary" class="setup-summary"></p>
+
+          <div class="title-actions">
+            <button id="btn-launch-game" class="primary-gothic-btn">INICIAR ASALTO DE CUARENTENA</button>
+            <button id="btn-title-manual" class="secondary-gothic-btn">GRIMORIO Y CONTROLES</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAUSE & SETTINGS MODAL -->
+      <section id="pause-modal" class="overlay-screen hidden">
+        <div class="modal-card compact">
+          <h2>MENÚ DE CUARENTENA</h2>
+          <div class="settings-list">
+            <label class="setting-row">
+              <span>Volumen Música Gótica</span>
+              <input id="set-music-vol" type="range" min="0" max="1" step="0.05" value="0.45" />
+            </label>
+            <label class="setting-row">
+              <span>Volumen Efectos y Biomas</span>
+              <input id="set-sfx-vol" type="range" min="0" max="1" step="0.05" value="0.72" />
+            </label>
+            <label class="setting-row check">
+              <span>Iluminación Nocturna Bayer Dithering</span>
+              <input id="set-dither" type="checkbox" checked />
+            </label>
+            <label class="setting-row check">
+              <span>Temblor de Cámara en Explosiones</span>
+              <input id="set-shake" type="checkbox" checked />
+            </label>
+            <label class="setting-row check">
+              <span>Gore Pixelado Alto</span>
+              <input id="set-gore" type="checkbox" checked />
+            </label>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-resume" class="primary-gothic-btn">REANUDAR</button>
+            <button id="btn-restart" class="secondary-gothic-btn">REINICIAR PARTIDA</button>
+            <button id="btn-to-title" class="secondary-gothic-btn">VOLVER AL TÍTULO</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- FIELD MANUAL / BESTIARY MODAL -->
+      <section id="manual-modal" class="overlay-screen hidden">
+        <div class="modal-card wide">
+          <div class="manual-header">
+            <h2>GRIMORIO DE CUARENTENA · ARCHIVO DE CAMPO</h2>
+            <button id="btn-close-manual" class="bar-btn">CERRAR [✕]</button>
+          </div>
+          <div class="manual-tabs">
+            <button class="choice-btn active" data-manual-tab="healthy">PONIS SANOS</button>
+            <button class="choice-btn" data-manual-tab="infected">PLAGA (ESTADIOS II–V)</button>
+            <button class="choice-btn" data-manual-tab="towers">TORRES Y ESTRUCTURAS</button>
+            <button class="choice-btn" data-manual-tab="controls">CONTROLES Y BIOMAS</button>
+          </div>
+          <div id="manual-body" class="manual-body"></div>
+        </div>
+      </section>
+
+      <!-- VICTORY / DEFEAT REPORT MODAL -->
+      <section id="victory-modal" class="overlay-screen hidden">
+        <div class="modal-card">
+          <h2 id="victory-title">FIN DEL ASEDIO</h2>
+          <p id="victory-reason" class="victory-reason"></p>
+          <div id="victory-stats" class="victory-stats"></div>
+          <div class="modal-actions">
+            <button id="btn-victory-rematch" class="primary-gothic-btn">NUEVA PARTIDA</button>
+            <button id="btn-victory-title" class="secondary-gothic-btn">MENÚ PRINCIPAL</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

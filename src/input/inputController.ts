@@ -1,0 +1,485 @@
+import {
+  ABILITY_SPECS,
+  BG_LIFE_Y,
+  HEALTHY_BASE_X,
+  HEALTHY_TOWER_ORDER,
+  HEALTHY_UNIT_ORDER,
+  INFECTED_BASE_X,
+  INFECTED_TOWER_ORDER,
+  INFECTED_UNIT_ORDER,
+  ROAD_TOP_Y,
+  UNIT_SPECS,
+  VIEW_H,
+  VIEW_W,
+  WORLD_WIDTH,
+  zToScreenY,
+} from '../core/constants';
+import type { SeededRng } from '../core/rng';
+import type { AbilityId, CameraState, WorldState } from '../core/types';
+import type { DragBoxState } from '../render/renderer';
+import {
+  constructTower,
+  issueRightClickOrder,
+  selectUnitsInRect,
+  trainUnit,
+  triggerAbility,
+} from '../sim/commands';
+import { executeQuarantineSacrifice } from '../sim/contagion';
+
+export interface InputCallbacks {
+  getState: () => WorldState;
+  getCamera: () => CameraState;
+  getRng: () => SeededRng;
+  isInGame: () => boolean;
+  onUnlockAudio: () => void;
+  onTogglePauseMenu: () => void;
+  onHudDirty: () => void;
+}
+
+/**
+ * Complete PC RTS Input Controller:
+ * - WASD / Arrows / Middle-Drag / Minimap click-drag camera panning
+ * - Crisp 1x / 2x Zoom via Z or Mouse Wheel
+ * - Left-click inspect (units, civilians, fauna, build nodes, veins, bases) & Box Selection
+ * - Right-click contextual Move / Focus-Fire / Pheromone orders
+ * - Space Tactical Pause, 1..8 Unit Hotkeys, Q/W/E Abilities, F1/F2/F3 Biome Jumps, X Quarantine Purge
+ */
+export class InputController {
+  private keys = new Set<string>();
+  public dragBox: DragBoxState = { active: false, startX: 0, startY: 0, curX: 0, curY: 0 };
+  public hoverWorldX = 640;
+
+  private middleDragging = false;
+  private middleLastClientX = 0;
+  private minimapDragging = false;
+  private lmbDown = false;
+  private lmbStartClientX = 0;
+  private lmbStartClientY = 0;
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private minimap: HTMLCanvasElement,
+    private cb: InputCallbacks,
+  ) {
+    this.bindEvents();
+  }
+
+  private clientToInternal(clientX: number, clientY: number): { ix: number; iy: number; worldX: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = (clientX - rect.left) / Math.max(1, rect.width);
+    const ny = (clientY - rect.top) / Math.max(1, rect.height);
+    const cam = this.cb.getCamera();
+
+    if (cam.zoom === 1) {
+      const ix = nx * VIEW_W;
+      const iy = ny * VIEW_H;
+      return { ix, iy, worldX: cam.x + ix };
+    } else {
+      // Matches 2x zoom crop in GameRenderer (srcW = VIEW_W/2, srcH = VIEW_H/2, srcY = 128)
+      const ix = nx * (VIEW_W / 2);
+      const iy = 128 + ny * (VIEW_H / 2);
+      return { ix, iy, worldX: cam.x + ix };
+    }
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', (e) => {
+      this.cb.onUnlockAudio();
+      if (!this.cb.isInGame()) return;
+
+      const state = this.cb.getState();
+      const code = e.code;
+
+      if (code === 'Escape') {
+        if (state.targetingAbility) {
+          state.targetingAbility = null;
+          this.cb.onHudDirty();
+        } else if (state.selectedNodeId !== null) {
+          state.selectedNodeId = null;
+          this.cb.onHudDirty();
+        } else {
+          this.cb.onTogglePauseMenu();
+        }
+        return;
+      }
+
+      if (state.paused || state.winner) return;
+
+      this.keys.add(code);
+
+      if (code === 'Space') {
+        e.preventDefault();
+        state.tacticalPause = !state.tacticalPause;
+        this.cb.onHudDirty();
+        return;
+      }
+
+      if (code === 'KeyZ') {
+        this.toggleZoom();
+        return;
+      }
+
+      // Quick biome camera jumps
+      const cam = this.cb.getCamera();
+      const viewSpan = VIEW_W / cam.zoom;
+      if (code === 'F1') {
+        e.preventDefault();
+        cam.x = 0;
+        return;
+      }
+      if (code === 'F2') {
+        e.preventDefault();
+        cam.x = Math.max(0, 1800 - viewSpan * 0.5);
+        return;
+      }
+      if (code === 'F3') {
+        e.preventDefault();
+        cam.x = Math.min(WORLD_WIDTH - viewSpan, 3050 - viewSpan * 0.5);
+        return;
+      }
+
+      // Speed controls (- / = or BracketLeft / BracketRight)
+      if (code === 'BracketLeft') {
+        state.speed = state.speed === 2 ? 1.5 : 1;
+        this.cb.onHudDirty();
+        return;
+      }
+      if (code === 'BracketRight') {
+        state.speed = state.speed === 1 ? 1.5 : 2;
+        this.cb.onHudDirty();
+        return;
+      }
+
+      const faction = state.playerFaction;
+      if (!faction) return;
+
+      // Digit hotkeys: 1..5 construct tower if a Build Node is selected; otherwise 1..8 train units
+      if (code.startsWith('Digit')) {
+        const num = Number(code.replace('Digit', ''));
+        if (state.selectedNodeId !== null && num >= 1 && num <= 5) {
+          const tOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
+          const tKind = tOrder[num - 1];
+          if (tKind) {
+            constructTower(state, faction, state.selectedNodeId, tKind);
+            this.cb.onHudDirty();
+          }
+          return;
+        }
+        if (num >= 1 && num <= 8) {
+          const order = faction === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
+          const kind = order[num - 1];
+          if (kind) {
+            trainUnit(state, faction, kind, this.cb.getRng());
+            this.cb.onHudDirty();
+          }
+        }
+        return;
+      }
+
+      // Commander Ability hotkeys Q / W / E
+      if (code === 'KeyQ' || code === 'KeyW' || code === 'KeyE') {
+        const healthyAbs: AbilityId[] = ['evacuation_bell', 'incendiary_purge', 'solar_flare'];
+        const infAbs: AbilityId[] = ['hysteria_shriek', 'burrow_eruption', 'miasma_cloud'];
+        const list = faction === 'healthy' ? healthyAbs : infAbs;
+        const idx = code === 'KeyQ' ? 0 : code === 'KeyW' ? 1 : 2;
+        const abId = list[idx]!;
+        const spec = ABILITY_SPECS[abId];
+        if (spec.needsTargetX) {
+          state.targetingAbility = state.targetingAbility === abId ? null : abId;
+        } else {
+          triggerAbility(state, faction, abId, this.hoverWorldX, this.cb.getRng());
+        }
+        this.cb.onHudDirty();
+        return;
+      }
+
+      // Grim Quarantine Sacrifice hotkey X on inspected infected Healthy unit
+      if (code === 'KeyX' && faction === 'healthy' && state.inspected.kind === 'unit') {
+        if (executeQuarantineSacrifice(state, state.inspected.id, this.cb.getRng())) {
+          this.cb.onHudDirty();
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+    });
+
+    // Main canvas mouse controls
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    this.canvas.addEventListener('mousedown', (e) => {
+      this.cb.onUnlockAudio();
+      if (!this.cb.isInGame()) return;
+      const state = this.cb.getState();
+      if (state.paused || state.winner) return;
+
+      const pos = this.clientToInternal(e.clientX, e.clientY);
+      this.hoverWorldX = pos.worldX;
+
+      // Middle click drag pans camera smoothly
+      if (e.button === 1) {
+        e.preventDefault();
+        this.middleDragging = true;
+        this.middleLastClientX = e.clientX;
+        return;
+      }
+
+      // Right-click: cancel ability targeting OR issue RTS contextual order!
+      if (e.button === 2) {
+        if (state.targetingAbility) {
+          state.targetingAbility = null;
+          this.cb.onHudDirty();
+          return;
+        }
+        if (state.playerFaction) {
+          const enemy = this.findUnitAt(state, pos.worldX, pos.iy, state.playerFaction === 'healthy' ? 'infected' : 'healthy');
+          issueRightClickOrder(state, state.playerFaction, pos.worldX, enemy ? enemy.id : null);
+          this.cb.onHudDirty();
+        }
+        return;
+      }
+
+      // Left-click: deploy targeted ability OR start selection / box drag
+      if (e.button === 0) {
+        if (state.targetingAbility && state.playerFaction) {
+          triggerAbility(state, state.playerFaction, state.targetingAbility, pos.worldX, this.cb.getRng());
+          this.cb.onHudDirty();
+          return;
+        }
+        this.lmbDown = true;
+        this.lmbStartClientX = e.clientX;
+        this.lmbStartClientY = e.clientY;
+        this.dragBox.startX = pos.ix;
+        this.dragBox.startY = pos.iy;
+        this.dragBox.curX = pos.ix;
+        this.dragBox.curY = pos.iy;
+        this.dragBox.active = false;
+      }
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!this.cb.isInGame()) return;
+      const cam = this.cb.getCamera();
+      const viewSpan = VIEW_W / cam.zoom;
+
+      if (this.middleDragging) {
+        const dx = e.clientX - this.middleLastClientX;
+        this.middleLastClientX = e.clientX;
+        cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x - dx * 0.9));
+        return;
+      }
+
+      if (this.minimapDragging) {
+        this.panCameraFromMinimap(e.clientX);
+        return;
+      }
+
+      const pos = this.clientToInternal(e.clientX, e.clientY);
+      this.hoverWorldX = pos.worldX;
+
+      if (this.lmbDown) {
+        const dist = Math.hypot(e.clientX - this.lmbStartClientX, e.clientY - this.lmbStartClientY);
+        if (dist > 7) {
+          this.dragBox.active = true;
+          this.dragBox.curX = pos.ix;
+          this.dragBox.curY = pos.iy;
+        }
+      }
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 1) this.middleDragging = false;
+      if (e.button === 0) {
+        this.minimapDragging = false;
+        if (this.lmbDown && this.cb.isInGame()) {
+          const state = this.cb.getState();
+          const cam = this.cb.getCamera();
+          const pos = this.clientToInternal(e.clientX, e.clientY);
+          if (this.dragBox.active && state.playerFaction) {
+            selectUnitsInRect(
+              state,
+              state.playerFaction,
+              cam.x + this.dragBox.startX,
+              cam.x + this.dragBox.curX,
+              this.dragBox.startY,
+              this.dragBox.curY,
+              e.shiftKey,
+            );
+            state.selectedNodeId = null;
+          } else {
+            this.handleSingleClickInspect(state, pos.worldX, pos.iy, e.shiftKey);
+          }
+          this.cb.onHudDirty();
+        }
+        this.lmbDown = false;
+        this.dragBox.active = false;
+      }
+    });
+
+    // Mouse wheel toggles crisp 1x <-> 2x pixel zoom
+    this.canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.cb.isInGame()) return;
+        e.preventDefault();
+        const cam = this.cb.getCamera();
+        const desired: 1 | 2 = e.deltaY < 0 ? 2 : 1;
+        if (cam.zoom !== desired) {
+          this.setZoom(desired);
+        }
+      },
+      { passive: false },
+    );
+
+    // Interactive 3-Biome Minimap click & drag panning
+    this.minimap.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !this.cb.isInGame()) return;
+      this.cb.onUnlockAudio();
+      this.minimapDragging = true;
+      this.panCameraFromMinimap(e.clientX);
+    });
+  }
+
+  public toggleZoom(): void {
+    const cam = this.cb.getCamera();
+    this.setZoom(cam.zoom === 1 ? 2 : 1);
+  }
+
+  private setZoom(next: 1 | 2): void {
+    const cam = this.cb.getCamera();
+    const oldSpan = VIEW_W / cam.zoom;
+    const center = cam.x + oldSpan * 0.5;
+    cam.zoom = next;
+    const newSpan = VIEW_W / cam.zoom;
+    cam.x = Math.max(0, Math.min(WORLD_WIDTH - newSpan, center - newSpan * 0.5));
+    this.cb.onHudDirty();
+  }
+
+  private panCameraFromMinimap(clientX: number): void {
+    const rect = this.minimap.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const cam = this.cb.getCamera();
+    const viewSpan = VIEW_W / cam.zoom;
+    cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, nx * WORLD_WIDTH - viewSpan * 0.5));
+  }
+
+  private handleSingleClickInspect(
+    state: WorldState,
+    worldX: number,
+    iy: number,
+    additive: boolean,
+  ): void {
+    // 1. Check combat unit click (any faction — lets player inspect infected/enemies too!)
+    const hitUnit = this.findUnitAt(state, worldX, iy, null);
+    if (hitUnit) {
+      if (!additive) {
+        for (const u of state.units) u.selected = false;
+      }
+      if (state.playerFaction && hitUnit.faction === state.playerFaction) {
+        hitUnit.selected = true;
+      }
+      state.selectedNodeId = null;
+      state.inspected = { kind: 'unit', id: hitUnit.id };
+      return;
+    }
+
+    // 2. Check Build Node click (opens Tower Construction / Upgrade panel!)
+    for (const node of state.buildNodes) {
+      if (Math.abs(node.x - worldX) <= 24 && Math.abs(ROAD_TOP_Y - 14 - iy) <= 44) {
+        if (!additive) for (const u of state.units) u.selected = false;
+        state.selectedNodeId = node.id;
+        state.inspected = { kind: 'node', id: node.id };
+        return;
+      }
+    }
+
+    // 3. Check living Background Sanctuary Civilian click!
+    for (const civ of state.civilians) {
+      if (civ.sheltered || civ.state === 'dead') continue;
+      const cy = BG_LIFE_Y + civ.z * 14 - 12;
+      if (Math.abs(civ.x - worldX) <= 15 && Math.abs(cy - iy) <= 18) {
+        state.selectedNodeId = null;
+        state.inspected = { kind: 'civilian', id: civ.id };
+        return;
+      }
+    }
+
+    // 4. Check Neutral Desert Fauna click!
+    for (const f of state.fauna) {
+      const fy = zToScreenY(f.z) - f.altitude - 8;
+      if (Math.abs(f.x - worldX) <= 16 && Math.abs(fy - iy) <= 16) {
+        state.selectedNodeId = null;
+        state.inspected = { kind: 'fauna', id: f.id };
+        return;
+      }
+    }
+
+    // 5. Check Desert Mineral Vein click!
+    for (const v of state.veins) {
+      const vy = zToScreenY(v.z) - 8;
+      if (Math.abs(v.x - worldX) <= 18 && Math.abs(vy - iy) <= 18) {
+        state.selectedNodeId = null;
+        state.inspected = { kind: 'vein', id: v.id };
+        return;
+      }
+    }
+
+    // 6. Check Main Bases click
+    if (Math.abs(HEALTHY_BASE_X - worldX) <= 44 && iy > 100 && iy < 250) {
+      state.selectedNodeId = null;
+      state.inspected = { kind: 'base', id: 1 };
+      return;
+    }
+    if (Math.abs(INFECTED_BASE_X - worldX) <= 46 && iy > 100 && iy < 250) {
+      state.selectedNodeId = null;
+      state.inspected = { kind: 'base', id: 2 };
+      return;
+    }
+
+    // Clicking empty ground clears selection
+    if (!additive) {
+      for (const u of state.units) u.selected = false;
+    }
+    state.selectedNodeId = null;
+    state.inspected = { kind: null, id: 0 };
+  }
+
+  private findUnitAt(
+    state: WorldState,
+    worldX: number,
+    iy: number,
+    factionFilter: 'healthy' | 'infected' | null,
+  ) {
+    let best = null;
+    let bestDist = 24;
+    for (const u of state.units) {
+      if (u.hp <= 0) continue;
+      if (factionFilter && u.faction !== factionFilter) continue;
+      const uy = zToScreenY(u.z) - u.altitude - 12;
+      const spec = UNIT_SPECS[u.kind];
+      const d = Math.hypot(u.x - worldX, uy - iy);
+      if (d <= spec.radius + 11 && d < bestDist) {
+        bestDist = d;
+        best = u;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Smooth frame-based camera keyboard panning (works even during Tactical Pause!).
+   */
+  updateCamera(dt: number): void {
+    const cam = this.cb.getCamera();
+    const viewSpan = VIEW_W / cam.zoom;
+    const speed = cam.zoom === 2 ? 320 : 480;
+
+    let move = 0;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) move -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) move += 1;
+    if (move !== 0) {
+      cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x + move * speed * dt));
+    }
+  }
+}

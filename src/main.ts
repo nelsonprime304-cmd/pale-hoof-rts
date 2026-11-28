@@ -1,0 +1,188 @@
+import { GothicAudioEngine } from './audio/gothicAudio';
+import { VIEW_H, VIEW_W, WORLD_WIDTH } from './core/constants';
+import { SeededRng } from './core/rng';
+import { createInitialWorldState } from './core/state';
+import type { CameraState, DifficultyId, GameMode, ScenarioId, WorldState } from './core/types';
+import { InputController } from './input/inputController';
+import { GameRenderer } from './render/renderer';
+import { stepSimulation } from './sim/simulation';
+import { HudController } from './ui/hudController';
+
+const mainCanvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+const minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
+
+let inGame = false;
+let state: WorldState = createInitialWorldState({
+  mode: 'spectator',
+  scenario: 'first_outbreak',
+  difficulty: 'cuarentena',
+});
+let rng = new SeededRng(state.seed);
+const camera: CameraState = {
+  x: 120,
+  zoom: 1,
+  shake: 0,
+  shakeX: 0,
+  shakeY: 0,
+};
+
+const renderer = new GameRenderer();
+const audio = new GothicAudioEngine();
+
+let titlePanDir = 1;
+
+function resizeCanvas(): void {
+  const stage = mainCanvas.parentElement;
+  if (!stage) return;
+  const rect = stage.getBoundingClientRect();
+  // Keep exact 16:9 pixel-perfect aspect fit filling maximum PC viewport
+  const targetRatio = VIEW_W / VIEW_H;
+  let w = Math.floor(rect.width);
+  let h = Math.floor(rect.height);
+  if (w / Math.max(1, h) > targetRatio) {
+    w = Math.floor(h * targetRatio);
+  } else {
+    h = Math.floor(w / targetRatio);
+  }
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  mainCanvas.style.width = `${w}px`;
+  mainCanvas.style.height = `${h}px`;
+  mainCanvas.width = Math.max(VIEW_W, Math.round(w * dpr));
+  mainCanvas.height = Math.max(VIEW_H, Math.round(h * dpr));
+}
+
+function startNewMatch(opts: {
+  mode: GameMode;
+  scenario: ScenarioId;
+  difficulty: DifficultyId;
+}): void {
+  audio.unlock();
+  state = createInitialWorldState(opts);
+  rng = new SeededRng(state.seed);
+  inGame = true;
+  document.body.classList.add('in-game');
+  resizeCanvas();
+  camera.zoom = 1;
+  camera.shake = 0;
+
+  // Frame camera on player's starting biome (or center Desert for Spectator)
+  if (opts.mode === 'healthy') {
+    camera.x = 60;
+  } else if (opts.mode === 'infected') {
+    camera.x = WORLD_WIDTH - VIEW_W - 40;
+  } else {
+    camera.x = 1480;
+  }
+}
+
+const hud = new HudController({
+  getState: () => state,
+  getCamera: () => camera,
+  getRng: () => rng,
+  onStartMatch: startNewMatch,
+  onReturnTitle: () => {
+    inGame = false;
+    document.body.classList.remove('in-game');
+    resizeCanvas();
+    state = createInitialWorldState({
+      mode: 'spectator',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+    });
+    rng = new SeededRng(state.seed);
+    camera.zoom = 1;
+    camera.x = 80;
+  },
+  onToggleZoom: () => input.toggleZoom(),
+  onToggleMute: () => audio.setMuted(!audio.isMuted()),
+  isMuted: () => audio.isMuted(),
+  onSetMusicVol: (v) => audio.setMusicVolume(v),
+  onSetSfxVol: (v) => audio.setSfxVolume(v),
+});
+
+const input = new InputController(mainCanvas, minimapCanvas, {
+  getState: () => state,
+  getCamera: () => camera,
+  getRng: () => rng,
+  isInGame: () => inGame,
+  onUnlockAudio: () => audio.unlock(),
+  onTogglePauseMenu: () => hud.togglePauseModal(),
+  onHudDirty: () => hud.forceRefresh(),
+});
+
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// Main fixed-timestep simulation + 60fps crisp pixel-art render loop
+const FIXED_DT = 1 / 60;
+let lastTs = performance.now();
+let accumulator = 0;
+let hudTickTimer = 0;
+
+function frame(now: number): void {
+  const rawDt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
+  lastTs = now;
+
+  if (inGame) {
+    input.updateCamera(rawDt);
+  } else {
+    // Gentle atmospheric tour across all 3 living biomes behind the Gothic Title Screen!
+    camera.x += titlePanDir * 38 * rawDt;
+    if (camera.x >= WORLD_WIDTH - VIEW_W - 20) {
+      camera.x = WORLD_WIDTH - VIEW_W - 20;
+      titlePanDir = -1;
+    } else if (camera.x <= 20) {
+      camera.x = 20;
+      titlePanDir = 1;
+    }
+  }
+
+  // Trigger micro screen-shake on big sound events (explosions, pustule ruptures, mutations)
+  for (const ev of state.soundQueue) {
+    if (ev.kind === 'mortar_boom' || ev.kind === 'pustule_burst' || ev.kind === 'mutation') {
+      const camCenter = camera.x + (VIEW_W / camera.zoom) * 0.5;
+      if (Math.abs(ev.x - camCenter) < 480) {
+        camera.shake = Math.min(5, camera.shake + (ev.kind === 'mortar_boom' ? 3.5 : 2.2));
+      }
+    }
+  }
+
+  if (camera.shake > 0) {
+    camera.shake = Math.max(0, camera.shake - rawDt * 12);
+    camera.shakeX = (Math.random() * 2 - 1) * camera.shake;
+    camera.shakeY = (Math.random() * 2 - 1) * camera.shake;
+  } else {
+    camera.shakeX = 0;
+    camera.shakeY = 0;
+  }
+
+  // Advance deterministic simulation
+  const simMult = inGame ? state.speed : 0.75;
+  accumulator += rawDt * simMult;
+  let steps = 0;
+  while (accumulator >= FIXED_DT && steps < 6) {
+    stepSimulation(state, FIXED_DT, rng);
+    accumulator -= FIXED_DT;
+    steps += 1;
+  }
+  if (steps >= 6) accumulator = 0;
+
+  // Spatial 3-biome audio & SFX playback
+  const camCenterX = camera.x + (VIEW_W / camera.zoom) * 0.5;
+  audio.update(state, camCenterX, rawDt);
+
+  // Render crisp HD Pixel Art Frame & Interactive Minimap
+  renderer.renderMainView(mainCanvas, state, camera, input.dragBox, input.hoverWorldX);
+  if (inGame) {
+    renderer.renderMinimap(minimapCanvas, state, camera);
+    hudTickTimer += rawDt;
+    if (hudTickTimer >= 0.12) {
+      hudTickTimer = 0;
+      hud.updateHud();
+    }
+  }
+
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
