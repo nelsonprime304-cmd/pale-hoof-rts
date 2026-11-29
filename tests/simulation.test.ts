@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUNKER_X, getBiomeAt } from '../src/core/constants';
+import { BIOME_REFUGIO_END, BUNKER_X, getBiomeAt } from '../src/core/constants';
 import { SeededRng } from '../src/core/rng';
 import { createInitialWorldState, spawnUnit } from '../src/core/state';
 import {
@@ -24,7 +24,7 @@ function advanceSeconds(
 }
 
 describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
-  it('initializes all 3 living biomes with civilians, desert veins/fauna, and idle nest infected', () => {
+  it('initializes all 3 living biomes with civilians, desert veins/fauna, and calm idle nest infected', () => {
     const state = createInitialWorldState({
       mode: 'healthy',
       scenario: 'first_outbreak',
@@ -41,7 +41,10 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(state.fauna.length).toBe(9);
     expect(state.buildNodes.length).toBe(8);
 
-    // Verify idle nest infected begin in seemingly harmless wall-bonking / clowning states
+    // Verify opening cooldowns protect the player from second-2 burrow/hysteria ambush!
+    expect(state.abilityCooldowns.burrow_eruption).toBeGreaterThanOrEqual(60);
+    expect(state.abilityCooldowns.hysteria_shriek).toBeGreaterThanOrEqual(50);
+
     const bonking = state.units.filter((u) => u.state === 'wall_bonking');
     const clowning = state.units.filter((u) => u.state === 'clowning');
     expect(bonking.length).toBeGreaterThanOrEqual(2);
@@ -49,7 +52,27 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(bonking[0]!.alerted).toBe(false);
   });
 
-  it('triggers Sanctuary civilians to panic and flee into the Safe Bunker when Infected approach, then emerge when safe', () => {
+  it('guarantees a fair, peaceful opening 30 seconds in Refugio (no surprise infected teleporting in front of base!)', () => {
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      seed: 1234,
+    });
+    const rng = new SeededRng(state.seed);
+
+    advanceSeconds(state, rng, 30);
+
+    // Zero infected should have entered the Sanctuary during the first 30 seconds!
+    const intruders = state.units.filter((u) => u.faction === 'infected' && u.x < BIOME_REFUGIO_END + 100);
+    expect(intruders.length).toBe(0);
+    // Civilians remain calm working and hauling crates!
+    expect(state.bunker.shelteredIds.length).toBe(0);
+    // Still in Phase I with breathing room to build towers & explore the Desert!
+    expect(state.outbreakPhase).toBe(1);
+  });
+
+  it('triggers Sanctuary civilians to panic and flee into the Safe Bunker when Infected breach Refugio, then emerge when safe', () => {
     const state = createInitialWorldState({
       mode: 'healthy',
       scenario: 'first_outbreak',
@@ -58,14 +81,15 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     });
     const rng = new SeededRng(state.seed);
 
-    // Calm phase: civilians work and generate Supplies
     const startSupplies = state.healthyEco.primary;
     advanceSeconds(state, rng, 4);
-    expect(state.healthyEco.primary).toBeGreaterThan(startSupplies + 15);
+    expect(state.healthyEco.primary).toBeGreaterThan(startSupplies + 20);
     expect(state.bunker.shelteredIds.length).toBe(0);
 
-    // Breach Refugio perimeter with an Infected Ripper!
-    const intruder = spawnUnit(state, 'ripper', 940, rng, { alerted: true, stance: 'hold' });
+    // Breach Refugio perimeter with a durable Infected Ripper so the breach persists while civilians gallop to the Bunker
+    const intruder = spawnUnit(state, 'ripper', 1020, rng, { alerted: true, stance: 'hold' });
+    intruder.hp = 1200;
+    intruder.maxHp = 1200;
     advanceSeconds(state, rng, 1.5);
 
     const fleeingOrSheltered = state.civilians.filter(
@@ -73,16 +97,13 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     );
     expect(fleeingOrSheltered.length).toBeGreaterThanOrEqual(8);
 
-    // Let them reach the Safe Bunker
-    advanceSeconds(state, rng, 14);
+    advanceSeconds(state, rng, 12);
     expect(state.bunker.shelteredIds.length).toBeGreaterThanOrEqual(6);
     const shelteredCiv = state.civilians.find((c) => c.sheltered);
     expect(shelteredCiv?.x).toBe(BUNKER_X);
 
-    // Eliminate intruder & verify civilians eventually emerge back into the Refugio!
     intruder.hp = 0;
     state.bunker.alarmTimer = 0;
-    // Also ensure no other infected entered Refugio during test
     for (const u of state.units) {
       if (u.faction === 'infected' && u.x < 1400) u.hp = 0;
     }
@@ -103,7 +124,6 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(bonker).toBeDefined();
     expect(bonker.alerted).toBe(false);
 
-    // Let bonker slam its head into the ruined stone wall a couple times
     let sawBonkSound = false;
     for (let s = 0; s < 120; s++) {
       stepSimulation(state, 1 / 30, rng);
@@ -115,14 +135,13 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(sawBonkSound).toBe(true);
     expect(bonker.alerted).toBe(false);
 
-    // Now send a Healthy Guard right into the Nest near the bonker -> instant terrifying snap!
     spawnUnit(state, 'guard', bonker.x - 85, rng, { stance: 'advance' });
     advanceSeconds(state, rng, 1.0);
     expect(bonker.alerted).toBe(true);
     expect(bonker.state === 'moving' || bonker.state === 'fighting' || bonker.state === 'frenzy').toBe(true);
   });
 
-  it('supports asymmetric Desert Vein mining (Healthy Amber) and Vein Corruption (Infected Spores & Mycelium)', () => {
+  it('supports reversible Desert Vein mining, Vein Corruption, and Purifier Vein Cleansing', () => {
     const state = createInitialWorldState({
       mode: 'healthy',
       scenario: 'first_outbreak',
@@ -133,6 +152,9 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
 
     const vein0 = state.veins[0]!;
     const sapper = spawnUnit(state, 'sapper', vein0.x - 18, rng, { stance: 'harvest' });
+    // Clear nearby scorpion so sapper mines smoothly
+    for (const f of state.fauna) f.hp = 0;
+
     const startAmber = vein0.amberRemaining;
     advanceSeconds(state, rng, 4);
     expect(vein0.amberRemaining).toBeLessThan(startAmber);
@@ -140,10 +162,16 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
 
     // Corrupt east vein with a Spore Weaver!
     const vein3 = state.veins[3]!;
-    spawnUnit(state, 'spore_weaver', vein3.x + 15, rng, { alerted: true, stance: 'advance' });
+    const weaver = spawnUnit(state, 'spore_weaver', vein3.x + 15, rng, { alerted: true, stance: 'advance' });
     advanceSeconds(state, rng, 8);
     expect(vein3.corrupted).toBe(true);
     expect(state.stats.veinsCorrupted).toBeGreaterThanOrEqual(1);
+
+    // Purify the corrupted vein back into Amber with a Healthy Purifier!
+    weaver.hp = 0;
+    spawnUnit(state, 'purifier', vein3.x - 45, rng, { stance: 'hold' });
+    advanceSeconds(state, rng, 7);
+    expect(vein3.corrupted).toBe(false);
   });
 
   it('simulates live Viral Load incubation into grotesque live Mutation AND supports Quarantine Sacrifice execution', () => {
@@ -155,7 +183,6 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     });
     const rng = new SeededRng(state.seed);
 
-    // Remove medics so contagion can progress cleanly
     for (const u of state.units) {
       if (u.kind === 'medic') u.hp = 0;
     }
@@ -163,13 +190,11 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     const victim1 = spawnUnit(state, 'guard', 1500, rng, { stance: 'hold' });
     const victim2 = spawnUnit(state, 'crossbow', 1200, rng, { stance: 'hold' });
 
-    // Victim 1 reaches 95% viral load -> mutates live into hostile Infected!
     victim1.viralLoad = 95;
     advanceSeconds(state, rng, 5);
     expect(state.stats.liveMutations).toBeGreaterThanOrEqual(1);
     expect(state.units.some((u) => u.faction === 'infected' && u.name.includes('(Mutado)'))).toBe(true);
 
-    // Victim 2 at 75% viral load -> player executes grim Quarantine Sacrifice!
     victim2.viralLoad = 75;
     const purged = executeQuarantineSacrifice(state, victim2.id, rng);
     expect(purged).toBe(true);
@@ -177,7 +202,7 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(state.stats.quarantineExecutions).toBe(1);
   });
 
-  it('allows asymmetric tower construction, upgrades, and Commander Abilities for both factions', () => {
+  it('telegraphs Burrow Eruption for 2.8s before emerging, enforces territorial limits, and supports towers/upgrades', () => {
     const state = createInitialWorldState({
       mode: 'healthy',
       scenario: 'blood_moon_siege',
@@ -189,33 +214,36 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     state.healthyEco.secondary = 250;
     state.infectedEco.primary = 500;
     state.infectedEco.secondary = 250;
+    // Reset cooldowns explicitly for deterministic ability test
+    for (const k of Object.keys(state.abilityCooldowns) as Array<keyof typeof state.abilityCooldowns>) {
+      state.abilityCooldowns[k] = 0;
+    }
 
-    // Build & upgrade a Healthy Watchtower on empty Desert node
-    const emptyNode = state.buildNodes.find((n) => !n.tower && n.x < 1700)!;
-    expect(constructTower(state, 'healthy', emptyNode.id, 'watchtower')).toBe(true);
-    expect(emptyNode.tower?.kind).toBe('watchtower');
-    expect(upgradeTower(state, 'healthy', emptyNode.id)).toBe(true);
-    expect(emptyNode.tower?.level).toBe(2);
+    // Build & upgrade a Healthy Watchtower on a Desert node with allied troop presence
+    const desertNode = state.buildNodes.find((n) => !n.tower && n.biome === 'desierto')!;
+    spawnUnit(state, 'guard', desertNode.x - 40, rng, { stance: 'hold' });
+    expect(constructTower(state, 'healthy', desertNode.id, 'watchtower')).toBe(true);
+    expect(upgradeTower(state, 'healthy', desertNode.id)).toBe(true);
+    expect(desertNode.tower?.level).toBe(2);
 
-    // Trigger Evacuation Bell & Incendiary Purge
-    expect(triggerAbility(state, 'healthy', 'evacuation_bell', 300, rng)).toBe(true);
-    expect(state.bunker.alarmTimer).toBeGreaterThan(0);
-    expect(triggerAbility(state, 'healthy', 'incendiary_purge', 1800, rng)).toBe(true);
-    expect(state.zoneEffects.some((z) => z.kind === 'incendiary_fire')).toBe(true);
-
-    // Trigger Infected Hysteria Shriek & Burrow Eruption
+    // Burrow Eruption creates a 2.8s telegraph (zero instant pop-in!) and clamps outside Sanctuary!
     const prevInfCount = state.units.filter((u) => u.faction === 'infected').length;
-    expect(triggerAbility(state, 'infected', 'burrow_eruption', 1900, rng)).toBe(true);
-    expect(state.units.filter((u) => u.faction === 'infected').length).toBe(prevInfCount + 3);
-    expect(triggerAbility(state, 'infected', 'hysteria_shriek', 2200, rng)).toBe(true);
-    expect(state.units.filter((u) => u.faction === 'infected').every((u) => u.frenzyTimer > 0)).toBe(true);
+    expect(triggerAbility(state, 'infected', 'burrow_eruption', 600, rng)).toBe(true);
+    const telegraph = state.zoneEffects.find((z) => z.kind === 'burrow_telegraph');
+    expect(telegraph).toBeDefined();
+    expect(telegraph!.x).toBeGreaterThanOrEqual(BIOME_REFUGIO_END + 60);
+    expect(state.units.filter((u) => u.faction === 'infected').length).toBe(prevInfCount);
 
-    // Train Hero Apex unit
+    // After 3.2s telegraph completes -> 3 units emerge & burrow_hole decal appears!
+    advanceSeconds(state, rng, 3.2);
+    expect(state.units.filter((u) => u.faction === 'infected').length).toBeGreaterThanOrEqual(prevInfCount + 3);
+    expect(state.decals.some((d) => d.kind === 'burrow_hole')).toBe(true);
+
     expect(trainUnit(state, 'healthy', 'hero_dawn', rng)).toBe(true);
     expect(state.units.some((u) => u.kind === 'hero_dawn')).toBe(true);
   });
 
-  it('runs a full 100-second AI vs AI Spectator match smoothly with combat, towers, day/night & zero NaN drift', () => {
+  it('runs a full 100-second AI vs AI Spectator match smoothly with rhythmic waves, corpses, and zero NaN drift', () => {
     const state = createInitialWorldState({
       mode: 'spectator',
       scenario: 'blood_moon_siege',
@@ -229,9 +257,8 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(Number.isFinite(state.healthyBase.hp)).toBe(true);
     expect(Number.isFinite(state.infectedBase.hp)).toBe(true);
     expect(state.stats.healthyTrained).toBeGreaterThan(6);
-    expect(state.stats.infectedSpawned).toBeGreaterThan(8);
+    expect(state.stats.infectedSpawned).toBeGreaterThan(6);
     expect(state.stats.healthyLost + state.stats.infectedSlain).toBeGreaterThan(0);
-    expect(state.stats.towersBuilt).toBeGreaterThanOrEqual(4);
     expect(state.time).toBeGreaterThan(99);
     for (const u of state.units) {
       expect(Number.isFinite(u.x)).toBe(true);

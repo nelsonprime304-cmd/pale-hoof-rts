@@ -1,4 +1,5 @@
 import {
+  DIFFICULTY_MODS,
   MYCELIUM_SEG_WIDTH,
   MYCELIUM_SEGMENTS,
   TOWER_SPECS,
@@ -7,10 +8,12 @@ import {
 } from '../core/constants';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
-import { allocateId, emitSound, pushChronicle } from '../core/state';
+import { allocateId, emitSound, pushChronicle, pushThreatAlert } from '../core/state';
 import type {
   CivilianPony,
   CombatUnit,
+  CombatVfx,
+  Corpse,
   DesertFauna,
   Faction,
   MainBase,
@@ -33,13 +36,48 @@ export function spawnFloatingText(
   state.floatingTexts.push({ x, y, text, color, life, maxLife: life });
 }
 
+export function spawnCombatVfx(state: WorldState, vfx: Omit<CombatVfx, 'id'>): void {
+  if (state.combatVfx.length > 64) state.combatVfx.shift();
+  state.combatVfx.push({ ...vfx, id: allocateId(state) });
+}
+
 export function spawnParticle(state: WorldState, p: Particle): void {
-  if (state.particles.length > 420) {
+  if (state.particles.length > 460) {
     state.particles.shift();
   }
   state.particles.push(p);
 }
 
+/**
+ * Returns true if world position X is illuminated by a Healthy light source
+ * (Bastión, Watchtower, Medbay, Pyre Beacon, Purifier, Heroes, Solar Ward, or Incendiary Fire).
+ * Used mechanically for Night Vision, Infected Shadow-Ambush bonuses, and Spore resistance!
+ */
+export function isLitAt(state: WorldState, x: number): boolean {
+  if (Math.abs(state.healthyBase.x - x) <= state.healthyBase.lightRadius) return true;
+  for (const node of state.buildNodes) {
+    if (node.tower && node.tower.faction === 'healthy') {
+      const r = TOWER_SPECS[node.tower.kind].lightRadius;
+      if (Math.abs(node.x - x) <= r) return true;
+    }
+  }
+  for (const z of state.zoneEffects) {
+    if ((z.kind === 'solar_ward' || z.kind === 'incendiary_fire') && Math.abs(z.x - x) <= z.radius + 35) {
+      return true;
+    }
+  }
+  for (const u of state.units) {
+    if (u.faction === 'healthy' && u.hp > 0) {
+      const r = UNIT_SPECS[u.kind].lightRadius;
+      if (r && r >= 60 && Math.abs(u.x - x) <= r) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Fixed upward physics (+vy = UP): launches crisp visceral blood droplets, gore gibs, and bone chips in real arcs!
+ */
 export function spawnGoreBurst(
   state: WorldState,
   x: number,
@@ -50,26 +88,27 @@ export function spawnGoreBurst(
   infectedBlood = false,
 ): void {
   const mult = state.settings.highGore ? 1 : 0.45;
-  const total = Math.max(2, Math.round(count * mult));
+  const total = Math.max(3, Math.round(count * mult));
   const colors = infectedBlood
-    ? [PAL.bloodDark, PAL.bloodMid, PAL.bileMid, PAL.fleshDark]
-    : [PAL.bloodFresh, PAL.bloodBright, PAL.bloodMid, PAL.bloodDark];
+    ? [PAL.bloodDark, PAL.bloodMid, PAL.bileMid, PAL.fleshDark, PAL.bloodBright]
+    : [PAL.bloodFresh, PAL.bloodBright, PAL.bloodMid, PAL.bloodDark, PAL.fleshMid];
 
   for (let i = 0; i < total; i++) {
-    const angle = rng.range(-Math.PI * 0.92, -Math.PI * 0.08);
-    const spd = rng.range(24, 115);
+    const angle = rng.range(Math.PI * 0.14, Math.PI * 0.86); // +sin(angle) > 0 -> UPWARD!
+    const spd = rng.range(36, 118);
+    const isBone = rng.chance(0.14);
     spawnParticle(state, {
-      x: x + rng.range(-4, 4),
-      y: y + rng.range(0, 8),
+      x: x + rng.range(-5, 5),
+      y: y + rng.range(2, 10),
       z,
-      vx: Math.cos(angle) * spd + rng.range(-18, 18),
-      vy: Math.sin(angle) * spd - rng.range(10, 45),
-      size: rng.chance(0.32) ? 3 : 2,
-      color: rng.pick(colors),
-      life: rng.range(0.35, 0.95),
-      maxLife: 0.95,
-      gravity: 220,
-      kind: rng.chance(0.25) ? 'gore' : 'blood',
+      vx: Math.cos(angle) * spd + rng.range(-22, 22),
+      vy: Math.sin(angle) * spd + rng.range(18, 52),
+      size: isBone ? 2 : rng.chance(0.35) ? 3 : 2,
+      color: isBone ? PAL.bone : rng.pick(colors),
+      life: rng.range(0.4, 1.05),
+      maxLife: 1.05,
+      gravity: 240,
+      kind: isBone ? 'bone' : rng.chance(0.3) ? 'gore' : 'blood',
     });
   }
 }
@@ -82,7 +121,7 @@ export function spawnDecal(
   size: number,
   rng: SeededRng,
 ): void {
-  if (state.decals.length > 180) {
+  if (state.decals.length > 200) {
     state.decals.shift();
   }
   state.decals.push({
@@ -95,13 +134,14 @@ export function spawnDecal(
   });
 }
 
-export function addMyceliumAt(state: WorldState, x: number, amount: number): void {
-  const idx = Math.floor(x / MYCELIUM_SEG_WIDTH);
-  for (let d = -1; d <= 1; d++) {
-    const i = idx + d;
+export function addMyceliumAt(state: WorldState, x: number, amount: number, radiusPx = 45): void {
+  const segRadius = Math.max(1, Math.ceil(radiusPx / MYCELIUM_SEG_WIDTH));
+  const centerIdx = Math.floor(x / MYCELIUM_SEG_WIDTH);
+  for (let d = -segRadius; d <= segRadius; d++) {
+    const i = centerIdx + d;
     if (i >= 0 && i < MYCELIUM_SEGMENTS) {
-      const factor = d === 0 ? 1 : 0.45;
-      state.myceliumGrid[i] = Math.max(0, Math.min(1, state.myceliumGrid[i]! + amount * factor));
+      const falloff = 1 - Math.abs(d) / (segRadius + 1);
+      state.myceliumGrid[i] = Math.max(0, Math.min(1, state.myceliumGrid[i]! + amount * falloff));
     }
   }
 }
@@ -113,25 +153,40 @@ export function getMyceliumAt(state: WorldState, x: number): number {
 
 export function createCorpse(
   state: WorldState,
-  x: number,
-  z: number,
-  faction: Faction,
-  tribe: WorldState['corpses'][number]['tribe'],
-  coatColor: string,
-  biomass: number,
+  opts: {
+    x: number;
+    z: number;
+    faction: Faction;
+    tribe: Corpse['tribe'];
+    unitKind: Corpse['unitKind'];
+    coatColor: string;
+    coatDark: string;
+    maneColor: string;
+    facing: 1 | -1;
+    biomass: number;
+    isBackground?: boolean;
+  },
+  rng: SeededRng,
 ): void {
   if (state.corpses.length > 70) {
     state.corpses.shift();
   }
   state.corpses.push({
     id: allocateId(state),
-    x,
-    z,
-    faction,
-    tribe,
-    coatColor,
-    biomassRemaining: biomass,
-    decayTimer: 65,
+    x: opts.x,
+    z: opts.z,
+    faction: opts.faction,
+    tribe: opts.tribe,
+    unitKind: opts.unitKind,
+    coatColor: opts.coatColor,
+    coatDark: opts.coatDark,
+    maneColor: opts.maneColor,
+    facing: opts.facing,
+    variant: rng.int(0, 2) as 0 | 1 | 2,
+    isBackground: opts.isBackground,
+    biomassRemaining: opts.biomass,
+    maxBiomass: Math.max(1, opts.biomass),
+    decayTimer: 72,
     reanimateProgress: 0,
     incinerated: false,
     burnedTimer: 0,
@@ -166,6 +221,20 @@ export function alertNearbyInfected(state: WorldState, x: number, radius: number
   }
 }
 
+export function isGuardBraced(state: WorldState, u: CombatUnit): boolean {
+  if (u.kind !== 'guard') return false;
+  if (u.stance === 'hold') return true;
+  return state.buildNodes.some(
+    (n) => n.tower && n.tower.kind === 'barricade' && Math.abs(n.x - u.x) <= 56,
+  );
+}
+
+export function getViralResistance(u: CombatUnit): number {
+  if (u.kind === 'purifier' || u.kind === 'hero_crown') return 0.35;
+  if (u.kind === 'hero_dawn') return 0.4;
+  return 1.0;
+}
+
 export function damageUnit(
   state: WorldState,
   target: CombatUnit,
@@ -175,29 +244,48 @@ export function damageUnit(
   attackerFaction: Faction,
   rng: SeededRng,
   attackerUnit?: CombatUnit,
+  opts?: { cauterize?: boolean; slowDuration?: number; isSplash?: boolean },
 ): void {
   if (target.hp <= 0) return;
   const spec = UNIT_SPECS[target.kind];
-  const effectiveArmor = Math.max(0, spec.armor - armorPen);
-  const finalDamage = Math.max(2, rawDamage - effectiveArmor * 0.72);
+
+  // Apply difficulty damage multiplier when AI hurts player faction
+  const diffMult =
+    state.playerFaction && target.faction === state.playerFaction && attackerFaction !== target.faction
+      ? DIFFICULTY_MODS[state.difficulty].enemyDamageMult
+      : 1.0;
+
+  // Active Class Trait: Guard Shield Wall (+5 armor & -40% rupture splash when braced!)
+  const braced = isGuardBraced(state, target);
+  const bonusArmor = braced ? 5 : 0;
+  const splashMitigation = braced && opts?.isSplash ? 0.6 : 1.0;
+
+  const effectiveArmor = Math.max(0, spec.armor + bonusArmor - armorPen);
+  const finalDamage = Math.max(2, (rawDamage * diffMult - effectiveArmor * 0.72) * splashMitigation);
   target.hp -= finalDamage;
   target.hitFlash = 0.16;
+
+  // Crossbow Containment Slow!
+  if (opts?.slowDuration && opts.slowDuration > 0) {
+    target.slowTimer = Math.max(target.slowTimer, opts.slowDuration);
+  }
 
   // Taking damage snaps infected out of goofy wall-bonking immediately!
   if (target.faction === 'infected' && !target.alerted) {
     target.alerted = true;
-    alertNearbyInfected(state, target.x, 190);
+    alertNearbyInfected(state, target.x, 180);
   }
 
   // Healthy viral load injection
   if (target.faction === 'healthy' && viralInflict > 0 && target.state !== 'mutating') {
-    const resistance = target.kind === 'purifier' || target.kind === 'hero_crown' ? 0.35 : 1.0;
+    const resistance = getViralResistance(target) * splashMitigation;
     const prev = target.viralLoad;
     target.viralLoad = Math.min(100, target.viralLoad + viralInflict * resistance);
     if (prev < 30 && target.viralLoad >= 30) {
       spawnFloatingText(state, target.x, 22, 'CONTAGIO', PAL.bileLight, 1.0);
     } else if (prev < 65 && target.viralLoad >= 65) {
       spawnFloatingText(state, target.x, 26, '¡CRÍTICO!', PAL.bloodBright, 1.3);
+      pushThreatAlert(state, target.x, 'CONTAGIO CRÍTICO', 'warn', 4.5);
       pushChronicle(
         state,
         `⚠ ${target.name} (${spec.shortName}) muestra síntomas críticos de mutación.`,
@@ -208,7 +296,7 @@ export function damageUnit(
 
   // Slight morale loss when struck
   if (target.faction === 'healthy') {
-    target.morale = Math.max(0, target.morale - Math.min(9, finalDamage * 0.18));
+    target.morale = Math.max(0, target.morale - Math.min(9, finalDamage * 0.17));
   }
 
   spawnGoreBurst(
@@ -216,13 +304,13 @@ export function damageUnit(
     target.x,
     target.altitude + 10,
     target.z,
-    Math.min(10, Math.ceil(finalDamage / 7)),
+    Math.min(11, Math.ceil(finalDamage / 6)),
     rng,
     target.faction === 'infected',
   );
 
   if (target.hp <= 0) {
-    handleUnitDeath(state, target, attackerFaction, rng, attackerUnit);
+    handleUnitDeath(state, target, attackerFaction, rng, attackerUnit, Boolean(opts?.cauterize));
   }
 }
 
@@ -232,28 +320,75 @@ export function handleUnitDeath(
   killerFaction: Faction,
   rng: SeededRng,
   killerUnit?: CombatUnit,
+  cauterized = false,
 ): void {
   const spec = UNIT_SPECS[unit.kind];
   if (killerUnit) killerUnit.kills += 1;
 
-  spawnGoreBurst(state, unit.x, unit.altitude + 10, unit.z, spec.isHero ? 30 : 14, rng, unit.faction === 'infected');
+  spawnGoreBurst(
+    state,
+    unit.x,
+    unit.altitude + 10,
+    unit.z,
+    spec.isHero ? 32 : 16,
+    rng,
+    unit.faction === 'infected',
+  );
   spawnDecal(
     state,
     unit.x,
     unit.z,
-    unit.faction === 'infected' ? 'viscera' : 'blood_pool',
-    spec.isHero ? 16 : 9,
+    cauterized ? 'scorch' : unit.faction === 'infected' ? 'viscera' : 'blood_pool',
+    spec.isHero ? 17 : 10,
     rng,
   );
-  createCorpse(state, unit.x, unit.z, unit.faction, unit.tribe, unit.coatColor, spec.biomassValue);
+  if (rng.chance(0.45) && !cauterized) {
+    spawnDecal(state, unit.x + rng.range(-8, 8), unit.z, 'bone_bits', 7, rng);
+  }
+
+  // Active Trait: Cauterized kills (Purifier / Arcanista / Pyre Beacon) vaporize Bloaters cleanly & leave no reanimable corpse!
+  if (cauterized) {
+    state.stats.corpsesIncinerated += 1;
+    addMyceliumAt(state, unit.x, -0.1, 55);
+    spawnCombatVfx(state, {
+      kind: 'cauterize',
+      x: unit.x,
+      y: unit.altitude + 12,
+      z: unit.z,
+      facing: unit.facing,
+      life: 0.34,
+      maxLife: 0.34,
+      color: PAL.tallowPale,
+      radius: 18,
+    });
+    if (spec.rupturesOnDeath) {
+      spawnFloatingText(state, unit.x, 26, 'CAUTERIZADO', PAL.tallowPale, 1.15);
+    }
+  } else {
+    createCorpse(
+      state,
+      {
+        x: unit.x,
+        z: unit.z,
+        faction: unit.faction,
+        tribe: unit.tribe,
+        unitKind: unit.kind,
+        coatColor: unit.coatColor,
+        coatDark: unit.coatDark,
+        maneColor: unit.maneColor,
+        facing: unit.facing,
+        biomass: spec.biomassValue,
+      },
+      rng,
+    );
+  }
 
   if (unit.faction === 'healthy') {
     state.stats.healthyLost += 1;
-    applyMoraleDeltaNear(state, unit.x, 140, 'healthy', spec.isHero ? -28 : -9);
+    applyMoraleDeltaNear(state, unit.x, 140, 'healthy', spec.isHero ? -28 : -8);
     emitSound(state, 'flesh_tear', unit.x, 0.85);
     if (killerFaction === 'infected') {
-      // Immediate fresh kill biomass bonus
-      const instantBio = Math.round(spec.biomassValue * 0.45);
+      const instantBio = Math.round(spec.biomassValue * 0.42);
       state.infectedEco.primary += instantBio;
       state.stats.biomassHarvested += instantBio;
     }
@@ -262,37 +397,38 @@ export function handleUnitDeath(
     }
   } else {
     state.stats.infectedSlain += 1;
-    emitSound(state, 'flesh_tear', unit.x, 0.7);
+    emitSound(state, cauterized ? 'incinerate' : 'flesh_tear', unit.x, 0.72);
     if (spec.isHero) {
       pushChronicle(state, `⚔ ${spec.name} ha sido abatido entre restos purulentos.`, 'info');
       applyMoraleDeltaNear(state, unit.x, 300, 'healthy', 18);
     }
   }
 
-  // Pustule rupture splash on Bloater / Apex Chimera death!
-  if (spec.rupturesOnDeath) {
+  // Pustule rupture splash on Bloater / Apex Chimera death (prevented if Cauterized!)
+  if (spec.rupturesOnDeath && !cauterized) {
     const splashRad = unit.kind === 'apex_chimera' ? 96 : 68;
-    const splashDmg = unit.kind === 'apex_chimera' ? 75 : 44;
-    const splashViral = unit.kind === 'apex_chimera' ? 45 : 34;
+    const splashDmg = unit.kind === 'apex_chimera' ? 72 : 42;
+    const splashViral = unit.kind === 'apex_chimera' ? 42 : 30;
 
     emitSound(state, 'pustule_burst', unit.x, 1.0);
     spawnDecal(state, unit.x, unit.z, 'bile_stain', 18, rng);
-    addMyceliumAt(state, unit.x, 0.25);
+    addMyceliumAt(state, unit.x, 0.22, 65);
 
-    for (let i = 0; i < 24; i++) {
-      const a = rng.range(0, Math.PI * 2);
-      const s = rng.range(28, 125);
+    // Upward exploding pustule fountain (+vy!)
+    for (let i = 0; i < 26; i++) {
+      const a = rng.range(Math.PI * 0.08, Math.PI * 0.92);
+      const s = rng.range(36, 130);
       spawnParticle(state, {
-        x: unit.x,
+        x: unit.x + rng.range(-5, 5),
         y: 12,
         z: unit.z,
         vx: Math.cos(a) * s,
-        vy: Math.sin(a) * s - 32,
+        vy: Math.sin(a) * s + rng.range(18, 45),
         size: rng.chance(0.4) ? 3 : 2,
         color: rng.pick([PAL.bileLight, PAL.bloodFresh, PAL.sporePale, PAL.bloodDark]),
-        life: rng.range(0.45, 1.1),
-        maxLife: 1.1,
-        gravity: 190,
+        life: rng.range(0.45, 1.15),
+        maxLife: 1.15,
+        gravity: 215,
         kind: 'spore',
       });
     }
@@ -300,12 +436,14 @@ export function handleUnitDeath(
     for (const other of state.units) {
       if (other.id === unit.id || other.hp <= 0 || other.faction !== 'healthy') continue;
       if (Math.abs(other.x - unit.x) <= splashRad && other.altitude < 36) {
-        damageUnit(state, other, splashDmg, 8, splashViral, 'infected', rng);
+        damageUnit(state, other, splashDmg, 8, splashViral, 'infected', rng, undefined, {
+          isSplash: true,
+        });
       }
     }
     for (const node of state.buildNodes) {
       if (node.tower && node.tower.faction === 'healthy' && Math.abs(node.x - unit.x) <= splashRad + 16) {
-        damageTower(state, node.tower, splashDmg * 1.35, 8, rng);
+        damageTower(state, node.tower, splashDmg * 1.25, 8, rng);
       }
     }
   }
@@ -325,18 +463,19 @@ export function damageTower(
   tower.hp -= dmg;
   tower.hitFlash = 0.16;
 
-  for (let i = 0; i < 4; i++) {
+  // Upward splinter / flesh debris (+vy!)
+  for (let i = 0; i < 5; i++) {
     spawnParticle(state, {
       x: tower.x + rng.range(-12, 12),
-      y: rng.range(8, 36),
+      y: rng.range(12, 36),
       z: 0.4,
-      vx: rng.range(-40, 40),
-      vy: rng.range(-65, -15),
+      vx: rng.range(-46, 46),
+      vy: rng.range(28, 80),
       size: 2,
       color: tower.faction === 'healthy' ? PAL.woodLight : PAL.fleshMid,
-      life: 0.5,
-      maxLife: 0.5,
-      gravity: 190,
+      life: 0.55,
+      maxLife: 0.55,
+      gravity: 210,
       kind: tower.faction === 'healthy' ? 'dust' : 'gore',
     });
   }
@@ -366,18 +505,34 @@ export function damageBase(
   base.hp = Math.max(0, base.hp - rawDamage);
   base.hitFlash = 0.18;
 
-  for (let i = 0; i < 5; i++) {
+  // Offscreen warning + threat horn when player's Main Base is under attack!
+  if (state.playerFaction === base.faction) {
+    pushThreatAlert(
+      state,
+      base.x,
+      base.faction === 'healthy' ? 'BASTIÓN ATACADO' : 'NIDO ATACADO',
+      'horror',
+      4.5,
+    );
+    if (state.threatHornCooldown <= 0) {
+      state.threatHornCooldown = 7.5;
+      emitSound(state, 'threat_horn', base.x, 0.9);
+    }
+  }
+
+  // Upward stone/gore chunks (+vy!)
+  for (let i = 0; i < 6; i++) {
     spawnParticle(state, {
       x: base.x + rng.range(-24, 24),
-      y: rng.range(16, 60),
+      y: rng.range(20, 62),
       z: 0.4,
-      vx: rng.range(-55, 55),
-      vy: rng.range(-80, -20),
+      vx: rng.range(-60, 60),
+      vy: rng.range(35, 95),
       size: 3,
       color: base.faction === 'healthy' ? PAL.boneShadow : PAL.bloodFresh,
       life: 0.65,
       maxLife: 0.65,
-      gravity: 190,
+      gravity: 210,
       kind: base.faction === 'healthy' ? 'dust' : 'gore',
     });
   }
@@ -407,7 +562,15 @@ export function damageCivilian(
   civ.hp -= damage;
   civ.viralLoad = Math.min(100, civ.viralLoad + viral);
   civ.panic = 100;
-  spawnGoreBurst(state, civ.x, 8, civ.z, 8, rng, false);
+  spawnGoreBurst(state, civ.x, 8, civ.z, 9, rng, false);
+
+  if (state.playerFaction === 'healthy') {
+    pushThreatAlert(state, civ.x, 'CIVILES BAJO ATAQUE', 'horror', 4.5);
+    if (state.threatHornCooldown <= 0) {
+      state.threatHornCooldown = 7.0;
+      emitSound(state, 'threat_horn', civ.x, 0.85);
+    }
+  }
 
   if (civ.hp <= 0) {
     civ.state = 'dead';
@@ -415,7 +578,23 @@ export function damageCivilian(
     state.stats.civiliansLost += 1;
     state.stats.civiliansAlive = Math.max(0, state.stats.civiliansAlive - 1);
     spawnDecal(state, civ.x, civ.z, 'blood_pool', 10, rng);
-    createCorpse(state, civ.x, civ.z, 'healthy', civ.tribe, civ.coatColor, 26);
+    createCorpse(
+      state,
+      {
+        x: civ.x,
+        z: civ.z,
+        faction: 'healthy',
+        tribe: civ.tribe,
+        unitKind: 'civilian',
+        coatColor: civ.coatColor,
+        coatDark: civ.coatDark,
+        maneColor: civ.maneColor,
+        facing: civ.facing,
+        biomass: 26,
+        isBackground: true,
+      },
+      rng,
+    );
     state.infectedEco.primary += 18;
     state.stats.biomassHarvested += 18;
     applyMoraleDeltaNear(state, civ.x, 380, 'healthy', -16);
@@ -434,18 +613,34 @@ export function damageFauna(
   if (fauna.hp <= 0) return;
   fauna.hp -= damage;
   fauna.hitFlash = 0.16;
-  spawnGoreBurst(state, fauna.x, fauna.altitude + 5, fauna.z, 5, rng, false);
+  spawnGoreBurst(state, fauna.x, fauna.altitude + 6, fauna.z, 6, rng, false);
 
   if (fauna.hp <= 0) {
-    createCorpse(state, fauna.x, fauna.z, 'neutral', 'fauna', PAL.sandDark, fauna.biomassValue);
-    spawnDecal(state, fauna.x, fauna.z, 'blood_pool', 6, rng);
+    createCorpse(
+      state,
+      {
+        x: fauna.x,
+        z: fauna.z,
+        faction: 'neutral',
+        tribe: 'fauna',
+        unitKind: fauna.kind,
+        coatColor: fauna.kind === 'amber_scorpion' ? PAL.amberMid : PAL.slateDark,
+        coatDark: fauna.kind === 'amber_scorpion' ? PAL.amberDark : PAL.shadow,
+        maneColor: PAL.ink,
+        facing: fauna.facing,
+        biomass: fauna.biomassValue,
+      },
+      rng,
+    );
+    spawnDecal(state, fauna.x, fauna.z, 'blood_pool', 7, rng);
     if (attackerFaction === 'infected') {
       state.infectedEco.primary += fauna.biomassValue;
       state.stats.biomassHarvested += fauna.biomassValue;
       spawnFloatingText(state, fauna.x, 16, `+${fauna.biomassValue} BIO`, PAL.bloodBright, 1.0);
     } else if (attackerFaction === 'healthy' && fauna.kind === 'amber_scorpion') {
-      state.healthyEco.secondary += 8;
-      spawnFloatingText(state, fauna.x, 16, '+8 ÁMBAR', PAL.amberGlint, 1.0);
+      state.healthyEco.secondary += 15;
+      state.stats.amberHarvested += 15;
+      spawnFloatingText(state, fauna.x, 16, '+15 ÁMBAR', PAL.amberGlint, 1.1);
     }
   }
 }
@@ -466,7 +661,6 @@ export function updateProjectiles(state: WorldState, dt: number, rng: SeededRng)
     p.y += p.vy * dt;
     p.vy -= p.gravity * dt;
 
-    // Trail particles for heavy/visceral projectiles
     if (p.kind === 'mortar' || p.kind === 'fire_bomb') {
       if (rng.chance(0.65)) {
         spawnParticle(state, {
@@ -474,7 +668,7 @@ export function updateProjectiles(state: WorldState, dt: number, rng: SeededRng)
           y: p.y,
           z: p.z,
           vx: rng.range(-10, 10),
-          vy: rng.range(8, 22),
+          vy: rng.range(8, 24),
           size: 2,
           color: rng.chance(0.5) ? PAL.tallowMid : PAL.slateLight,
           life: 0.35,
@@ -490,7 +684,7 @@ export function updateProjectiles(state: WorldState, dt: number, rng: SeededRng)
           y: p.y,
           z: p.z,
           vx: rng.range(-8, 8),
-          vy: rng.range(-5, 10),
+          vy: rng.range(2, 12),
           size: 2,
           color: PAL.bileLight,
           life: 0.3,
@@ -502,40 +696,51 @@ export function updateProjectiles(state: WorldState, dt: number, rng: SeededRng)
     }
 
     let impacted = false;
+    const enemyFaction: PlayableFaction = p.faction === 'healthy' ? 'infected' : 'healthy';
 
-    // Direct target / proximity hit check
-    if (p.splashRadius <= 0) {
-      const enemyFaction: PlayableFaction = p.faction === 'healthy' ? 'infected' : 'healthy';
+    // Direct unit hits (including aerial targets even when splashRadius > 0, fixing apex_moth!)
+    if (p.splashRadius <= 0 || p.canHitAir) {
       for (const u of state.units) {
         if (u.hp <= 0 || u.faction !== enemyFaction) continue;
         if (!p.canHitAir && u.altitude > 26) continue;
+        if (p.splashRadius > 0 && u.altitude <= 20) continue; // ground splash handled at impact
         const dx = Math.abs(u.x - p.x);
         const dy = Math.abs(u.altitude + 12 - p.y);
-        if (dx <= UNIT_SPECS[u.kind].radius + 6 && dy <= 22) {
-          damageUnit(state, u, p.damage, p.armorPen, p.viralInflict, p.faction, rng);
+        if (dx <= UNIT_SPECS[u.kind].radius + 7 && dy <= 22) {
+          if (p.splashRadius > 0) {
+            resolveSplashImpact(state, p, rng);
+          } else {
+            damageUnit(state, u, p.damage, p.armorPen, p.viralInflict, p.faction, rng, undefined, {
+              cauterize: p.cauterize,
+              slowDuration: p.slowDuration,
+            });
+            if (p.cauterize) {
+              addMyceliumAt(state, u.x, -0.08, 40);
+            }
+          }
           impacted = true;
           break;
         }
       }
-      if (!impacted) {
-        // Check enemy towers
-        for (const node of state.buildNodes) {
-          if (node.tower && node.tower.faction === enemyFaction) {
-            if (Math.abs(node.x - p.x) <= 22 && p.y <= 52) {
-              damageTower(state, node.tower, p.damage, p.armorPen, rng);
-              impacted = true;
-              break;
-            }
+    }
+
+    if (!impacted && p.splashRadius <= 0) {
+      for (const node of state.buildNodes) {
+        if (node.tower && node.tower.faction === enemyFaction) {
+          if (Math.abs(node.x - p.x) <= 24 && p.y <= 58) {
+            damageTower(state, node.tower, p.damage, p.armorPen, rng);
+            impacted = true;
+            break;
           }
         }
       }
-      if (!impacted) {
-        // Check enemy base
-        const enemyBase = p.faction === 'healthy' ? state.infectedBase : state.healthyBase;
-        if (Math.abs(enemyBase.x - p.x) <= 44 && p.y <= 78) {
-          damageBase(state, enemyBase, p.damage, rng);
-          impacted = true;
-        }
+    }
+
+    if (!impacted && p.splashRadius <= 0) {
+      const enemyBase = p.faction === 'healthy' ? state.infectedBase : state.healthyBase;
+      if (Math.abs(enemyBase.x - p.x) <= 46 && p.y <= 86) {
+        damageBase(state, enemyBase, p.damage, rng);
+        impacted = true;
       }
     }
 
@@ -565,23 +770,24 @@ function resolveSplashImpact(state: WorldState, p: Projectile, rng: SeededRng): 
     rng,
   );
 
-  for (let i = 0; i < 16; i++) {
-    const a = rng.range(-Math.PI, 0);
-    const spd = rng.range(30, 120);
+  // Upward explosion fountain (+vy!)
+  for (let i = 0; i < 18; i++) {
+    const a = rng.range(Math.PI * 0.08, Math.PI * 0.92);
+    const spd = rng.range(42, 130);
     spawnParticle(state, {
       x: p.x + rng.range(-6, 6),
       y: 4,
       z: p.z,
       vx: Math.cos(a) * spd,
-      vy: Math.sin(a) * spd - 15,
+      vy: Math.sin(a) * spd + rng.range(16, 40),
       size: rng.chance(0.4) ? 3 : 2,
       color:
         p.kind === 'spore_pod'
           ? rng.pick([PAL.bileLight, PAL.bloodFresh, PAL.sporePale])
           : rng.pick([PAL.tallowBright, PAL.tallowMid, PAL.rustMid, PAL.slateLight]),
-      life: rng.range(0.4, 0.9),
-      maxLife: 0.9,
-      gravity: 210,
+      life: rng.range(0.4, 0.95),
+      maxLife: 0.95,
+      gravity: 225,
       kind: p.kind === 'spore_pod' ? 'spore' : 'fire',
     });
   }
@@ -592,39 +798,62 @@ function resolveSplashImpact(state: WorldState, p: Projectile, rng: SeededRng): 
     const dist = Math.abs(u.x - p.x);
     if (dist <= p.splashRadius) {
       const falloff = 1 - (dist / p.splashRadius) * 0.45;
-      damageUnit(state, u, p.damage * falloff, p.armorPen, p.viralInflict * falloff, p.faction, rng);
+      damageUnit(
+        state,
+        u,
+        p.damage * falloff,
+        p.armorPen,
+        p.viralInflict * falloff,
+        p.faction,
+        rng,
+        undefined,
+        { cauterize: p.kind === 'fire_bomb', isSplash: true },
+      );
     }
   }
 
   for (const node of state.buildNodes) {
     if (node.tower && node.tower.faction === enemyFaction) {
-      if (Math.abs(node.x - p.x) <= p.splashRadius + 18) {
+      if (Math.abs(node.x - p.x) <= p.splashRadius + 20) {
         damageTower(state, node.tower, p.damage * 0.95, p.armorPen, rng);
       }
     }
   }
 
   const enemyBase = p.faction === 'healthy' ? state.infectedBase : state.healthyBase;
-  if (Math.abs(enemyBase.x - p.x) <= p.splashRadius + 38) {
+  if (Math.abs(enemyBase.x - p.x) <= p.splashRadius + 40) {
     damageBase(state, enemyBase, p.damage * 0.85, rng);
   }
 
-  // Incendiary bombs burn corpses & shrink mycelium!
+  // Incendiary bombs burn corpses, cleanse corrupted veins, scorch burrow telegraphs & shrink mycelium!
   if (p.kind === 'fire_bomb' || p.kind === 'mortar') {
     for (const c of state.corpses) {
       if (!c.incinerated && Math.abs(c.x - p.x) <= p.splashRadius) {
         c.incinerated = true;
-        c.burnedTimer = 2.5;
+        c.burnedTimer = 2.8;
         state.stats.corpsesIncinerated += 1;
       }
     }
     if (p.kind === 'fire_bomb') {
-      addMyceliumAt(state, p.x, -0.35);
+      addMyceliumAt(state, p.x, -0.35, p.splashRadius);
+      for (const v of state.veins) {
+        if (v.corrupted && Math.abs(v.x - p.x) <= p.splashRadius + 20) {
+          v.corruptProgress = Math.max(0, v.corruptProgress - 45);
+          if (v.corruptProgress <= 0) {
+            v.corrupted = false;
+            spawnFloatingText(state, v.x, 28, 'VETA PURIFICADA', PAL.amberGlint, 1.4);
+          }
+        }
+      }
+      for (const z of state.zoneEffects) {
+        if (z.kind === 'burrow_telegraph' && Math.abs(z.x - p.x) <= p.splashRadius + 25) {
+          z.scorched = true;
+        }
+      }
     }
   } else if (p.kind === 'spore_pod') {
-    addMyceliumAt(state, p.x, 0.16);
+    addMyceliumAt(state, p.x, 0.16, 65);
   }
 
-  // Alert infected near explosions
-  alertNearbyInfected(state, p.x, 260);
+  alertNearbyInfected(state, p.x, 240);
 }

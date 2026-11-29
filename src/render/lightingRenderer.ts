@@ -131,6 +131,19 @@ export class PixelLightingRenderer {
       });
     }
 
+    // Burning incinerated corpses glow warmly in the night
+    for (const c of state.corpses) {
+      if (!c.incinerated || c.burnedTimer <= 0.2) continue;
+      const sx = c.x - camX;
+      if (sx < -50 || sx > viewW + 50) continue;
+      lights.push({
+        x: sx,
+        y: zToScreenY(c.z) - 6,
+        r: 44 + flick,
+        warmth: 1,
+      });
+    }
+
     const data = this.imgData.data;
     const lw = this.lw;
     const lh = this.lh;
@@ -171,8 +184,8 @@ export class PixelLightingRenderer {
           data[idx + 2] = 64;
           data[idx + 3] = Math.round(illum * 26 * state.darkness);
         } else if (shadowLevel > bayer * 0.22) {
-          // Quantized crisp pixel darkness steps!
-          const quant = Math.round((shadowLevel * 4) / 4 * 255);
+          // True quantized crisp pixel darkness steps!
+          const quant = Math.round((Math.round(shadowLevel * 4) / 4) * 255);
           data[idx] = 13;
           data[idx + 1] = 8;
           data[idx + 2] = 12;

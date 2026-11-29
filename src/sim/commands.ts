@@ -1,5 +1,7 @@
 import {
   ABILITY_SPECS,
+  BIOME_DESIERTO_END,
+  BIOME_REFUGIO_END,
   HEALTHY_BASE_X,
   INFECTED_BASE_X,
   TOWER_SPECS,
@@ -13,6 +15,7 @@ import {
   buildTowerOnNode,
   emitSound,
   pushChronicle,
+  pushThreatAlert,
   spawnUnit,
 } from '../core/state';
 import type {
@@ -28,7 +31,6 @@ import {
   alertNearbyInfected,
   applyMoraleDeltaNear,
   spawnFloatingText,
-  spawnGoreBurst,
   spawnProjectile,
 } from './combat';
 
@@ -95,9 +97,11 @@ export function trainUnit(
       ? HEALTHY_BASE_X + rng.range(28, 62)
       : INFECTED_BASE_X - rng.range(28, 62);
 
+  // Infected spawned by AI gather calmly in the Nest until the Wave Director launches a cohesive wave!
+  const isAiInfected = faction === 'infected' && state.playerFaction !== 'infected';
   const unit = spawnUnit(state, kind, spawnX, rng, {
-    alerted: faction === 'healthy' || state.isNight,
-    stance: spec.canMine ? 'harvest' : 'advance',
+    alerted: faction === 'healthy' || !isAiInfected,
+    stance: spec.canMine ? 'harvest' : isAiInfected ? 'hold' : 'advance',
   });
 
   emitSound(state, faction === 'healthy' ? 'ui_click' : 'build_flesh', spawnX, 0.5);
@@ -131,14 +135,15 @@ export function canConstructTower(
     return { ok: false, reason: `Requiere Fase ${spec.unlockPhase}` };
   }
 
-  // Territorial reach check: cannot build deep inside enemy biome unless you have a nearby unit or tower!
+  // True territorial reach: home biome is free; fortifying the Neutral Desert requires nearby allied troops!
   const isHomeZone =
-    (faction === 'healthy' && node.x <= 1700) || (faction === 'infected' && node.x >= 1900);
+    (faction === 'healthy' && node.x <= BIOME_REFUGIO_END) ||
+    (faction === 'infected' && node.x >= BIOME_DESIERTO_END);
   const hasPresence = state.units.some(
-    (u) => u.faction === faction && u.hp > 0 && Math.abs(u.x - node.x) < 340,
+    (u) => u.faction === faction && u.hp > 0 && Math.abs(u.x - node.x) < 320,
   );
   if (!isHomeZone && !hasPresence) {
-    return { ok: false, reason: 'Requiere tropas aliadas cerca del nodo' };
+    return { ok: false, reason: 'Acerca tropas aliadas a este nodo del Desierto' };
   }
 
   const eco = getFactionEco(state, faction);
@@ -165,7 +170,7 @@ export function constructTower(
 
   buildTowerOnNode(state, node, kind);
   if (faction === 'infected') {
-    addMyceliumAt(state, node.x, 0.35);
+    addMyceliumAt(state, node.x, 0.35, 75);
   }
   pushChronicle(state, `Construido: ${spec.name} en ${node.label}.`, 'info');
   return true;
@@ -246,7 +251,7 @@ export function selectUnitsInRect(
     if (!additive) u.selected = false;
     if (u.faction !== faction || u.hp <= 0) continue;
     const uy = 232 + u.z * 46 - u.altitude - 10;
-    if (u.x >= minX && u.x <= maxX && uy >= minY - 14 && uy <= maxY + 14) {
+    if (u.x >= minX && u.x <= maxX && uy >= minY - 16 && uy <= maxY + 16) {
       u.selected = true;
       count += 1;
     }
@@ -268,9 +273,11 @@ export function setSelectedStance(
       u.stance = stance;
       if (stance === 'advance') {
         u.orderX = null;
+        u.holdAnchorX = null;
         if (faction === 'infected') u.alerted = true;
       } else if (stance === 'hold') {
-        u.orderX = u.x;
+        u.orderX = null;
+        u.holdAnchorX = u.x;
       }
     }
   }
@@ -285,10 +292,11 @@ export function issueRightClickOrder(
   const clampedX = Math.max(120, Math.min(WORLD_WIDTH - 120, worldX));
   const selected = state.units.filter((u) => u.faction === faction && u.selected && u.hp > 0);
 
-  // If playing Infected and no units selected, right-click places a Pheromone Hunt Beacon!
   if (selected.length === 0) {
     if (faction === 'infected') {
       placePheromoneBeacon(state, clampedX, 'hunt');
+    } else {
+      spawnFloatingText(state, clampedX, 34, 'SELECCIONA TROPAS', PAL.ashLight, 0.85);
     }
     return;
   }
@@ -296,31 +304,30 @@ export function issueRightClickOrder(
   for (let i = 0; i < selected.length; i++) {
     const u = selected[i]!;
     const spread = ((i % 5) - 2) * 14;
-    u.orderX = Math.max(120, Math.min(WORLD_WIDTH - 120, clampedX + spread));
+    const dest = Math.max(120, Math.min(WORLD_WIDTH - 120, clampedX + spread));
+    u.orderX = dest;
     u.orderTargetId = targetEnemyId;
     if (targetEnemyId !== null) {
       u.stance = 'advance';
-    } else if (u.stance === 'retreat') {
+      u.holdAnchorX = null;
+    } else {
       u.stance = 'hold';
+      u.holdAnchorX = dest;
     }
     if (faction === 'infected') {
       u.alerted = true;
     }
   }
 
-  if (faction === 'infected') {
-    placePheromoneBeacon(state, clampedX, targetEnemyId ? 'hunt' : 'swarm');
-  } else {
-    spawnFloatingText(
-      state,
-      clampedX,
-      36,
-      targetEnemyId ? '¡FUEGO CONCENTRADO!' : 'MOVER',
-      targetEnemyId ? PAL.bloodBright : PAL.parchment,
-      0.8,
-    );
-  }
-  emitSound(state, 'ui_click', clampedX, 0.4);
+  spawnFloatingText(
+    state,
+    clampedX,
+    36,
+    targetEnemyId ? '¡FUEGO CONCENTRADO!' : 'MOVER',
+    targetEnemyId ? PAL.bloodBright : PAL.parchment,
+    0.85,
+  );
+  emitSound(state, 'ui_click', clampedX, 0.45);
 }
 
 export function placePheromoneBeacon(
@@ -339,6 +346,7 @@ export function placePheromoneBeacon(
   ];
   alertNearbyInfected(state, x, 560);
   spawnFloatingText(state, x, 36, 'FEROMONA', PAL.bileLight, 0.9);
+  emitSound(state, 'build_flesh', x, 0.45);
 }
 
 export function canTriggerAbility(
@@ -406,6 +414,7 @@ export function triggerAbility(
         life: 2.0,
         maxLife: 2.0,
         color: PAL.tallowBright,
+        cauterize: true,
       });
     }
     state.zoneEffects.push({
@@ -435,48 +444,68 @@ export function triggerAbility(
         u.viralLoad = Math.max(0, u.viralLoad - 35);
       }
     }
+    // Solar Flare also begins purifying corrupted veins inside its light!
+    for (const v of state.veins) {
+      if (v.corrupted && Math.abs(v.x - clampedX) <= spec.radius) {
+        v.corruptProgress = Math.max(0, v.corruptProgress - 55);
+        if (v.corruptProgress <= 0) {
+          v.corrupted = false;
+          spawnFloatingText(state, v.x, 28, 'VETA PURIFICADA', PAL.amberGlint, 1.4);
+        }
+      }
+    }
     pushChronicle(state, '☀ Faro Solar de Cuarentena encendido: oscuridad rasgada y contagio purgado.', 'info');
   } else if (abilityId === 'hysteria_shriek') {
     emitSound(state, 'hysteria_shriek', INFECTED_BASE_X, 1.0);
     applyMoraleDeltaNear(state, 1800, 3600, 'healthy', -12);
+    // Buffs active frontline / alerted infected without breaking calm wall-bonking goofballs deep inside the Nest!
     for (const u of state.units) {
-      if (u.faction === 'infected' && u.hp > 0) {
+      if (u.faction === 'infected' && u.hp > 0 && (u.alerted || u.x < 2520)) {
         u.alerted = true;
         u.frenzyTimer = Math.max(u.frenzyTimer, 6.5);
-        u.stance = 'advance';
       }
     }
-    pushChronicle(state, '☠ ¡GRITO DE HISTERIA! Toda la horda infectada entra en frenesí.', 'horror');
+    pushChronicle(state, '☠ ¡GRITO DE HISTERIA! La horda del frente entra en frenesí.', 'horror');
   } else if (abilityId === 'burrow_eruption') {
-    const eruptX = Math.max(960, clampedX);
-    emitSound(state, 'pustule_burst', eruptX, 1.0);
-    addMyceliumAt(state, eruptX, 0.45);
-    spawnGoreBurst(state, eruptX, 6, 0.5, 22, rng, true);
-    for (let k = 0; k < 2; k++) {
-      spawnUnit(state, 'erratic', eruptX + rng.range(-28, 28), rng, {
-        alerted: true,
-        stance: 'advance',
-      });
-    }
-    spawnUnit(state, 'bloater', eruptX, rng, {
-      alerted: true,
-      stance: 'advance',
+    // Fair territorial rule: cannot teleport straight inside the Sanctuary (must erupt in Desert/frontier x >= 1220!)
+    // AND uses a 2.8s visual + seismic telegraph before bursting out!
+    const eruptX = Math.max(BIOME_REFUGIO_END + 60, clampedX);
+    emitSound(state, 'burrow_rumble', eruptX, 1.0);
+    addMyceliumAt(state, eruptX, 0.28, 60);
+    state.zoneEffects.push({
+      id: allocateId(state),
+      kind: 'burrow_telegraph',
+      x: eruptX,
+      radius: 44,
+      life: 2.8,
+      maxLife: 2.8,
+      tickTimer: 0.12,
+      spawnedCount: 0,
+      scorched: false,
     });
-    pushChronicle(state, '☠ ¡Eclosión Subterránea! Un túnel carnoso vomita infectados en el campo.', 'horror');
+    pushThreatAlert(state, eruptX, '⚠ ECLOSIÓN SUBTERRÁNEA', 'horror', 5.5);
+    pushChronicle(
+      state,
+      '⚠ ¡El suelo se agrieta en el frente! Túnel subterráneo emergiendo (2.8s).',
+      'horror',
+    );
   } else if (abilityId === 'miasma_cloud') {
-    emitSound(state, 'build_flesh', clampedX, 0.95);
-    addMyceliumAt(state, clampedX, 0.4);
+    const miasmaX = state.playerFaction === 'infected' ? clampedX : Math.max(1080, clampedX);
+    emitSound(state, 'build_flesh', miasmaX, 0.95);
+    addMyceliumAt(state, miasmaX, 0.35, spec.radius * 0.7);
     state.zoneEffects.push({
       id: allocateId(state),
       kind: 'miasma_cloud',
-      x: clampedX,
+      x: miasmaX,
       radius: spec.radius,
       life: 11.0,
       maxLife: 11.0,
       tickTimer: 0.2,
     });
+    pushThreatAlert(state, miasmaX, '☣ NUBE DE MIASMA', 'warn', 4.5);
     pushChronicle(state, '☣ Una Nube de Miasma espesa envuelve el campo de batalla.', 'horror');
   }
 
+  void rng;
   return true;
 }

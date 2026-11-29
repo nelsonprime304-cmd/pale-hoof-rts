@@ -1,5 +1,5 @@
 import { PAL } from '../core/palette';
-import type { CivilianPony, CombatUnit, DesertFauna, PonyTribe, UnitKind } from '../core/types';
+import type { CivilianPony, CombatUnit, Corpse, DesertFauna } from '../core/types';
 import { applyInkOutline, pEllipse, pLine, px } from './pixelCanvas';
 
 /**
@@ -119,8 +119,12 @@ export class PixelSpriteEngine {
     } else if (u.kind === 'howler') {
       headOffX = -1;
       headOffY = -5;
-    } else if (u.state === 'fighting' && u.attackTimer > 0.65) {
+    } else if ((u.state === 'fighting' || u.state === 'frenzy') && u.lastAttackProgress > 0.72) {
+      headOffX = 4;
+      bodyBob = -1;
+    } else if (u.state === 'mining' && u.lastAttackProgress > 0.65) {
       headOffX = 3;
+      headOffY = 2;
     }
 
     const coat = u.coatColor;
@@ -142,7 +146,6 @@ export class PixelSpriteEngine {
     pLine(s, hipX - 8, bodyY + 3 + tailSway, hipX - 10, bodyY + 8, dark, 2);
 
     // === 3. FAR-SIDE LEGS (darker shaded) ===
-    const legH = Math.round(10 * scale);
     const farRearX = hipX + Math.round(-swing * 4);
     const farFrontX = shoulderX + Math.round(swing * 4);
     pLine(s, hipX - 1, bodyY + 2, farRearX, footY, dark, 2);
@@ -665,5 +668,342 @@ export class PixelSpriteEngine {
     if (f.facing < 0) dest.scale(-1, 1);
     dest.drawImage(this.scratch, 0, 0, sw, sh, -cx, 0, sw, sh);
     dest.restore();
+  }
+
+  /**
+   * Renders visceral Blasphemous / Carrion pixel-art corpses with crisp 1px ink outline:
+   * - Asymmetrical seeded ground blood/bile pool (or soot/ash ring when incinerated)
+   * - Collapsed anatomical equine silhouette: open crimson abdomen, protruding curved white ribs,
+   *   spilling intestines/viscera, broken twisted neck & snout, splayed hooves, scavenging decay
+   * - Bespoke variants for Pegasus wings, splintered Unicorn horns, hollowed ruptured Bloater,
+   *   Coloso Chimera giant ribcage, and all 3 Desert Fauna species
+   * - 3-phase repugnant mycelium/tendril reanimation & burning charred skeletons!
+   */
+  drawCorpse(
+    dest: CanvasRenderingContext2D,
+    c: Corpse,
+    screenX: number,
+    groundY: number,
+    time: number,
+  ): void {
+    const isBoss = c.unitKind === 'apex_chimera' || c.unitKind === 'apex_moth' || c.unitKind === 'hero_crown' || c.unitKind === 'hero_dawn';
+    const isBloater = c.unitKind === 'bloater';
+    const isFauna = c.tribe === 'fauna';
+    const isInf = c.faction === 'infected';
+
+    // 1. Ground pool underneath corpse (ash/soot if incinerated; seeded jagged blood/bile puddle otherwise!)
+    const sx = Math.round(screenX);
+    const gy = Math.round(groundY);
+    const seedA = (c.id * 37) % 7 - 3;
+    const seedB = (c.id * 53) % 5 - 2;
+
+    if (c.incinerated) {
+      pEllipse(dest, sx, gy, isBoss ? 19 : 13, 4, PAL.abyss);
+      pEllipse(dest, sx + seedA, gy + 1, isBoss ? 13 : 9, 3, PAL.slateDark);
+    } else {
+      const poolRx = isBoss ? 21 : isBloater ? 18 : isFauna ? 9 : 14;
+      const mainPool = isInf ? PAL.bloodDry : PAL.bloodDark;
+      const shinePool = isBloater ? PAL.bileMid : isInf ? PAL.bloodMid : PAL.bloodFresh;
+      pEllipse(dest, sx, gy, poolRx, 4, mainPool);
+      pEllipse(dest, sx + seedA, gy + 1, Math.round(poolRx * 0.65), 3, shinePool);
+      // Satellite splatter drops
+      px(dest, sx - poolRx - 2 + seedB, gy + 1, mainPool, 3, 2);
+      px(dest, sx + poolRx - 1, gy - 1 + (seedA & 1), shinePool, 2, 2);
+      if (isBloater || isInf) {
+        px(dest, sx + seedB * 2, gy + 2, PAL.bileDark, 5, 2);
+      }
+    }
+
+    const sw = isBoss || isBloater ? 54 : 42;
+    const sh = isBoss || isBloater ? 34 : 28;
+    const s = this.sctx;
+    s.clearRect(0, 0, this.scratch.width, this.scratch.height);
+
+    const cx = Math.floor(sw / 2);
+    const by = sh - 4;
+    const reanim = c.reanimateProgress;
+
+    // 3-phase repugnant reanimation vertical lift & spasm shake!
+    let liftY = 0;
+    let twitchX = 0;
+    if (!c.incinerated && reanim >= 15) {
+      if (reanim >= 75) {
+        liftY = 5;
+        twitchX = Math.round(Math.sin(time * 34 + c.id) * 1.5);
+      } else if (reanim >= 45) {
+        liftY = 2;
+        twitchX = Math.round(Math.sin(time * 24 + c.id));
+      } else if (Math.sin(time * 12 + c.id) > 0.78) {
+        twitchX = 1;
+      }
+    }
+
+    const bodyY = by - 5 - liftY;
+
+    // Reanimation writhing tendrils anchoring levitating corpse to ground!
+    if (!c.incinerated && reanim >= 45) {
+      const tendrilCount = reanim >= 75 ? 4 : 2;
+      for (let t = 0; t < tendrilCount; t++) {
+        const tx = cx - 9 + t * 6;
+        const sway = Math.round(Math.sin(time * 14 + t * 2 + c.id) * 2);
+        pLine(s, tx, by, tx + sway, bodyY + 1, t % 2 === 0 ? PAL.bloodFresh : PAL.bileLight, 2);
+      }
+    }
+
+    if (c.incinerated) {
+      this.drawCharredSkeletonCorpse(s, cx, by, isBoss, time, c.id, c.burnedTimer);
+    } else if (isFauna) {
+      this.drawFaunaCorpse(s, cx, by, c);
+    } else if (isBloater) {
+      this.drawRupturedBloaterCorpse(s, cx, bodyY, by, c);
+    } else if (c.unitKind === 'apex_chimera') {
+      this.drawChimeraBossCorpse(s, cx, bodyY, by);
+    } else {
+      this.drawEquineGoreCorpse(s, cx, bodyY, by, c, isBoss, reanim);
+    }
+
+    // Reanimation phase 1-3 surface hyphae & waking crimson eye!
+    if (!c.incinerated && reanim >= 15) {
+      px(s, cx - 5, bodyY - 2, PAL.bileLight, 4, 1);
+      px(s, cx + 1, bodyY, PAL.bloodBright, 3, 2);
+      if (reanim >= 45) {
+        pLine(s, cx - 2, bodyY - 1, cx - 4, bodyY - 6, PAL.bloodFresh, 2);
+        pLine(s, cx + 2, bodyY - 1, cx + 5, bodyY - 7, PAL.bileLight, 1);
+      }
+    }
+
+    applyInkOutline(this.scratch, [11, 8, 9, 255], sw, sh);
+    dest.save();
+    dest.translate(sx + twitchX, gy - by);
+    if (c.facing < 0) dest.scale(-1, 1);
+    dest.drawImage(this.scratch, 0, 0, sw, sh, -cx, 0, sw, sh);
+    dest.restore();
+  }
+
+  private drawEquineGoreCorpse(
+    s: CanvasRenderingContext2D,
+    cx: number,
+    bodyY: number,
+    by: number,
+    c: Corpse,
+    isHero: boolean,
+    reanim: number,
+  ): void {
+    const bioPct = c.biomassRemaining / Math.max(1, c.maxBiomass);
+    const sc = isHero ? 1.25 : 1.0;
+    const coat = c.coatColor;
+    const dark = c.coatDark;
+
+    // 1. Splayed crooked back legs & hooves
+    pLine(s, cx - Math.round(7 * sc), bodyY + 1, cx - Math.round(13 * sc), by, dark, 2);
+    px(s, cx - Math.round(14 * sc), by - 1, PAL.ink, 2, 2);
+    pLine(s, cx - Math.round(5 * sc), bodyY + 2, cx - Math.round(10 * sc), by + 1, coat, 2);
+
+    // 2. Matted bloody tail sprawling behind
+    pLine(s, cx - Math.round(8 * sc), bodyY, cx - Math.round(14 * sc), bodyY - 2, c.maneColor, 2);
+    px(s, cx - Math.round(12 * sc), bodyY - 1, PAL.bloodDark, 3, 2);
+
+    // 3. Collapsed equine torso (degrades into exposed bloody skeleton as scavenged!)
+    if (bioPct > 0.3) {
+      pEllipse(s, cx - 1, bodyY, Math.round(9 * sc), Math.round(4.2 * sc), coat);
+      px(s, cx - Math.round(7 * sc), bodyY + 2, dark, Math.round(13 * sc), 2);
+    } else {
+      // Heavily scavenged carcass -> bloody spine & shreds of hide
+      pLine(s, cx - 9, bodyY, cx + 7, bodyY, PAL.boneShadow, 2);
+      px(s, cx - 6, bodyY - 1, PAL.bloodDark, 10, 3);
+    }
+
+    // 4. Split open abdominal gore cavity + protruding curved white ribs + spilling intestines!
+    pEllipse(s, cx, bodyY, Math.round(6 * sc), Math.round(3.2 * sc), PAL.bloodDry);
+    px(s, cx - 4, bodyY - 1, PAL.bloodDark, 8, 3);
+    // 4 jagged protruding curved white bone ribs!
+    const ribSpan = bioPct > 0.65 ? 3 : 4;
+    for (let r = 0; r < ribSpan; r++) {
+      const rx = cx - 4 + r * 3;
+      pLine(s, rx, bodyY + 2, rx + 1, bodyY - 4, PAL.boneShadow, 1);
+      px(s, rx + 1, bodyY - 4, PAL.bone, 1, 2);
+    }
+    // Spilling pale-crimson intestines / viscera pooling beneath torn belly!
+    if (bioPct > 0.25) {
+      px(s, cx - 3, bodyY + 2, PAL.fleshMid, 6, 3);
+      px(s, cx - 1, bodyY + 3, PAL.fleshPale, 4, 2);
+      px(s, cx + 2, bodyY + 2, PAL.bloodBright, 3, 2);
+      px(s, cx - 4, bodyY + 3, PAL.bloodFresh, 2, 2);
+    }
+
+    // 5. Bent front legs collapsed forward
+    pLine(s, cx + Math.round(5 * sc), bodyY + 1, cx + Math.round(9 * sc), by, coat, 2);
+    px(s, cx + Math.round(9 * sc), by - 1, c.unitKind === 'ripper' ? PAL.bone : PAL.ink, 2, 2);
+
+    // 6. Broken twisted neck & collapsed equine head (3 distinct poses by variant!)
+    const headDrop = c.variant === 0 ? 1 : c.variant === 1 ? -2 : 3;
+    const hx = cx + Math.round(10 * sc) + (c.variant === 2 ? 2 : 0);
+    const hy = bodyY + headDrop;
+    // Torn arterial neck wound
+    pLine(s, cx + Math.round(5 * sc), bodyY - 1, hx - 2, hy, c.variant === 2 ? PAL.bloodFresh : coat, 3);
+    px(s, cx + Math.round(6 * sc), bodyY, PAL.bloodMid, 3, 2);
+
+    // Equine skull/head & rounded muzzle lying in blood
+    const headCol = bioPct > 0.3 ? coat : PAL.boneShadow;
+    pEllipse(s, hx, hy, Math.round(3.8 * sc), Math.round(3.2 * sc), headCol);
+    px(s, hx + 2, hy, headCol, 4, 2);
+    // Slack bloody jaw & protruding pale tongue
+    px(s, hx + 3, hy + 2, PAL.bloodDry, 3, 2);
+    px(s, hx + 4, hy + 3, PAL.fleshPale, 2, 1);
+    // Blood-soaked mane & limp ear
+    px(s, hx - 3, hy - 3, c.maneColor, 5, 2);
+    px(s, hx - 2, hy - 4, dark, 2, 2);
+    // Hollow dead eye (or waking crimson/spore eye during reanimation!)
+    px(s, hx + 1, hy - 1, PAL.abyss, 2, 2);
+    if (reanim >= 45) {
+      px(s, hx + 1, hy - 1, PAL.bloodBright, 1, 1);
+    }
+
+    // 7. Tribe-specific visceral details: broken Pegasus wing / splintered Unicorn horn!
+    if (c.tribe === 'pegasus') {
+      const inf = c.faction === 'infected';
+      const wMain = inf ? PAL.fleshMid : PAL.boneShadow;
+      const wTip = inf ? PAL.bileMid : PAL.parchment;
+      pLine(s, cx - 1, bodyY - 2, cx - 8, bodyY - 9, wMain, 3);
+      pLine(s, cx - 8, bodyY - 9, cx - 12, bodyY - 6, wTip, 2);
+      px(s, cx - 5, bodyY - 5, PAL.bloodFresh, 2, 2);
+      // Loose blood-dipped feathers beside body
+      px(s, cx - 13, by - 1, wTip, 3, 1);
+      px(s, cx - 10, by, PAL.bloodMid, 2, 1);
+    } else if (c.tribe === 'unicorn') {
+      // Splintered bleeding unicorn horn!
+      pLine(s, hx + 2, hy - 3, hx + 6, hy - 6, PAL.bone, 1);
+      px(s, hx + 3, hy - 4, PAL.bloodFresh, 2, 2);
+      if (c.faction === 'infected') {
+        px(s, hx + 6, hy - 6, PAL.bileLight, 2, 1);
+      }
+    }
+
+    // Hero fallen relic beside body
+    if (c.unitKind === 'hero_crown') {
+      px(s, hx + 6, by - 2, PAL.tallowBright, 4, 2);
+    } else if (c.unitKind === 'hero_dawn') {
+      pLine(s, cx - 12, by - 1, cx + 14, by - 1, PAL.ironLight, 1);
+    }
+  }
+
+  private drawRupturedBloaterCorpse(
+    s: CanvasRenderingContext2D,
+    cx: number,
+    bodyY: number,
+    by: number,
+    c: Corpse,
+  ): void {
+    // Hollowed-out exploded pustule carcass with outward torn flesh flaps & bile crater!
+    pEllipse(s, cx, bodyY + 1, 14, 5, PAL.bloodDry);
+    pEllipse(s, cx, bodyY, 11, 4, PAL.fleshDark);
+    // Outward peeled skin flaps
+    pLine(s, cx - 9, bodyY, cx - 14, bodyY - 6, c.coatColor, 3);
+    pLine(s, cx + 8, bodyY, cx + 13, bodyY - 5, c.coatDark, 3);
+    // Exposed cracked spine & ribs inside green-crimson bile crater
+    pLine(s, cx - 8, bodyY, cx + 8, bodyY, PAL.boneShadow, 2);
+    for (let r = -6; r <= 6; r += 3) {
+      px(s, cx + r, bodyY - 3, PAL.bone, 1, 4);
+    }
+    px(s, cx - 5, bodyY + 1, PAL.bileLight, 4, 2);
+    px(s, cx + 2, bodyY, PAL.bloodBright, 4, 2);
+    px(s, cx - 1, bodyY + 2, PAL.sporePale, 3, 2);
+    // Slumped detached head at right
+    pEllipse(s, cx + 14, by - 3, 4, 3, c.coatColor);
+    px(s, cx + 15, by - 2, PAL.bloodFresh, 3, 2);
+  }
+
+  private drawChimeraBossCorpse(
+    s: CanvasRenderingContext2D,
+    cx: number,
+    bodyY: number,
+    by: number,
+  ): void {
+    // Massive felled gothic abomination: giant ribcage mound, dead tendrils, cracked horned skull!
+    pEllipse(s, cx - 2, bodyY, 18, 8, PAL.bloodDry);
+    pEllipse(s, cx - 2, bodyY - 1, 14, 6, PAL.fleshDark);
+    px(s, cx - 6, bodyY - 1, PAL.bloodMid, 10, 5);
+    // Giant arched pale ribs
+    for (let r = -10; r <= 8; r += 4) {
+      pLine(s, cx + r, bodyY + 4, cx + r + 1, bodyY - 8, PAL.boneShadow, 2);
+      px(s, cx + r + 1, bodyY - 8, PAL.bone, 2, 2);
+    }
+    // Spilled viscera & broken bone wing
+    px(s, cx - 8, bodyY + 4, PAL.fleshPale, 12, 3);
+    pLine(s, cx - 6, bodyY - 5, cx - 20, bodyY - 12, PAL.boneShadow, 3);
+    // Cracked giant alicorn skull
+    pEllipse(s, cx + 15, by - 5, 6, 5, PAL.boneShadow);
+    px(s, cx + 16, by - 6, PAL.abyss, 3, 2);
+    pLine(s, cx + 17, by - 9, cx + 23, by - 15, PAL.bone, 2);
+    px(s, cx + 19, by - 11, PAL.bloodFresh, 2, 2);
+  }
+
+  private drawFaunaCorpse(
+    s: CanvasRenderingContext2D,
+    cx: number,
+    by: number,
+    c: Corpse,
+  ): void {
+    if (c.unitKind === 'ash_beetle') {
+      // Overturned dark chitin shell, legs curled upward
+      pEllipse(s, cx, by - 3, 5, 3, PAL.slateDark);
+      px(s, cx - 3, by - 2, PAL.bileMid, 6, 2);
+      px(s, cx - 4, by - 6, PAL.ink, 1, 3);
+      px(s, cx, by - 7, PAL.ink, 1, 3);
+      px(s, cx + 3, by - 6, PAL.ink, 1, 3);
+    } else if (c.unitKind === 'amber_scorpion') {
+      // Shattered amber carapace + detached broken stinger tail
+      pEllipse(s, cx - 1, by - 3, 6, 3, PAL.amberDark);
+      px(s, cx - 3, by - 4, PAL.amberMid, 5, 2);
+      px(s, cx - 1, by - 3, PAL.bloodFresh, 3, 2);
+      pLine(s, cx - 8, by - 2, cx - 12, by - 6, PAL.amberLight, 2);
+      px(s, cx - 12, by - 7, PAL.amberGlint, 2, 2);
+    } else {
+      // Fallen carrion vulture with broken wing spread & bare bloody neck
+      pEllipse(s, cx, by - 3, 5, 3, PAL.shadow);
+      pLine(s, cx - 2, by - 4, cx - 10, by - 8, PAL.slateDark, 3);
+      px(s, cx + 4, by - 3, PAL.fleshSick, 4, 2);
+      px(s, cx + 8, by - 3, PAL.bone, 3, 2);
+      px(s, cx, by - 2, PAL.bloodFresh, 3, 2);
+    }
+  }
+
+  private drawCharredSkeletonCorpse(
+    s: CanvasRenderingContext2D,
+    cx: number,
+    by: number,
+    isBoss: boolean,
+    time: number,
+    id: number,
+    burnedTimer: number,
+  ): void {
+    const r = isBoss ? 14 : 9;
+    // Blackened charred carcass silhouette
+    pEllipse(s, cx, by - 4, r, 4, PAL.abyss);
+    // Exposed ash-white charred ribcage & equine skull!
+    pLine(s, cx - r + 2, by - 4, cx + r - 3, by - 4, PAL.slateLight, 2);
+    for (let x = -r + 4; x <= r - 5; x += 3) {
+      px(s, cx + x, by - 7, PAL.boneShadow, 1, 5);
+    }
+    pEllipse(s, cx + r - 1, by - 4, 3, 3, PAL.ashLight);
+    px(s, cx + r, by - 5, PAL.abyss, 2, 1);
+
+    // Glowing orange-gold ember cracks along scorched bones
+    const pulse = Math.floor(time * 8 + id) % 2;
+    px(s, cx - 3, by - 4, pulse ? PAL.tallowBright : PAL.tallowMid, 4, 1);
+    px(s, cx + 2, by - 5, PAL.tallowDeep, 3, 2);
+
+    // Flickering multi-tongue pixel flames while actively burning
+    if (burnedTimer > 0.2) {
+      const f1 = Math.floor(time * 11 + id) % 3;
+      const f2 = Math.floor(time * 9 + id * 3) % 3;
+      px(s, cx - 5, by - 10 - f1, PAL.tallowDeep, 5, 6 + f1);
+      px(s, cx - 4, by - 11 - (f1 % 2), PAL.tallowMid, 3, 6);
+      px(s, cx - 3, by - 9, PAL.tallowBright, 2, 3);
+
+      px(s, cx + 1, by - 9 - f2, PAL.tallowDeep, 5, 5 + f2);
+      px(s, cx + 2, by - 10, PAL.tallowBright, 2, 5);
+      px(s, cx + 2, by - 8, PAL.tallowPale, 1, 2);
+    }
   }
 }

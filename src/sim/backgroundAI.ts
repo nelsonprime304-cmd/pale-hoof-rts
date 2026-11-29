@@ -27,18 +27,18 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
     state.bunker.alarmTimer = Math.max(0, state.bunker.alarmTimer - dt);
   }
 
-  // Detect any Infected inside/near the Sanctuary perimeter or any mutating pony inside Refugio
+  // Detect any Infected crossing into the Sanctuary perimeter or any mutating pony inside Refugio
   let closestThreatX = Infinity;
   for (const u of state.units) {
     if (u.hp <= 0) continue;
-    if (u.faction === 'infected' && u.x < BIOME_REFUGIO_END + 130) {
+    if (u.faction === 'infected' && u.x < BIOME_REFUGIO_END - 20) {
       if (u.x < closestThreatX) closestThreatX = u.x;
     } else if (u.faction === 'healthy' && u.state === 'mutating' && u.x < BIOME_REFUGIO_END) {
       if (u.x < closestThreatX) closestThreatX = u.x;
     }
   }
 
-  const globalThreat = closestThreatX < BIOME_REFUGIO_END + 110 || state.bunker.alarmTimer > 0;
+  const globalThreat = closestThreatX < BIOME_REFUGIO_END - 20 || state.bunker.alarmTimer > 0;
   let someoneAtDoor = false;
   let activeWorkers = 0;
   let aliveCount = 0;
@@ -72,13 +72,16 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
 
     const localDanger =
       globalThreat ||
-      (closestThreatX < Infinity && Math.abs(closestThreatX - civ.x) < 380);
+      (closestThreatX < Infinity && Math.abs(closestThreatX - civ.x) < 340);
 
     // SHELTERED INSIDE SAFE BUNKER
     if (civ.state === 'sheltered') {
       civ.sheltered = true;
       civ.x = BUNKER_X;
       civ.panic = Math.max(0, civ.panic - dt * 10);
+      if (civ.viralLoad > 0 && civ.viralLoad < 65) {
+        civ.viralLoad = Math.max(0, civ.viralLoad - dt * 4);
+      }
       if (!localDanger) {
         civ.stateTimer -= dt;
         if (civ.stateTimer <= 0) {
@@ -150,7 +153,6 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
 
     if (civ.state === 'hauling_crates') {
       activeWorkers += 1;
-      const dest = civ.carryingCrate ? HEALTHY_BASE_X + 36 : rng.pick(CRATE_STATIONS);
       if (Math.abs(civ.targetX - civ.x) < 10) {
         if (civ.carryingCrate) {
           // Delivered crate to Bastion -> bonus Supplies!

@@ -70,6 +70,31 @@ export function emitSound(
   }
 }
 
+export function pushThreatAlert(
+  state: WorldState,
+  x: number,
+  label: string,
+  severity: 'warn' | 'horror' = 'horror',
+  duration = 5.5,
+): void {
+  // Deduplicate nearby identical alert
+  const existing = state.threatAlerts.find((a) => a.label === label && Math.abs(a.x - x) < 160);
+  if (existing) {
+    existing.life = Math.max(existing.life, duration);
+    existing.x = x;
+    return;
+  }
+  if (state.threatAlerts.length > 6) state.threatAlerts.shift();
+  state.threatAlerts.push({
+    id: allocateId(state),
+    x,
+    label,
+    severity,
+    life: duration,
+    maxLife: duration,
+  });
+}
+
 export function spawnUnit(
   state: WorldState,
   kind: UnitKind,
@@ -126,6 +151,7 @@ export function spawnUnit(
 
   const z = opts?.z ?? rng.range(0.16, 0.86);
   const startInNestIdle = spec.faction === 'infected' && x > 2500 && !opts?.alerted;
+  const stance = opts?.stance ?? (spec.canMine ? 'harvest' : 'advance');
 
   const unit: CombatUnit = {
     id: allocateId(state),
@@ -145,7 +171,7 @@ export function spawnUnit(
     viralLoad: 0,
     mutationTimer: 0,
     state: startInNestIdle ? 'stumble_wander' : 'idle',
-    stance: opts?.stance ?? (spec.canMine ? 'harvest' : 'advance'),
+    stance,
     selected: false,
     orderX: null,
     orderTargetId: null,
@@ -171,6 +197,9 @@ export function spawnUnit(
     diveState: 'cruising',
     speechGlyph: null,
     speechTimer: 0,
+    slowTimer: 0,
+    holdAnchorX: stance === 'hold' ? x : null,
+    lastAttackProgress: 0,
   };
 
   state.units.push(unit);
@@ -296,13 +325,16 @@ export function createInitialWorldState(options: {
     pulsePhase: rng.range(0, Math.PI * 2),
   }));
 
+  // Fair scenario-based opening ability cooldowns so the AI NEVER teleports/nukes your base at second 2!
+  const isOutbreak = options.scenario === 'first_outbreak';
+  const isSiege = options.scenario === 'blood_moon_siege';
   const abilityCooldowns: Record<AbilityId, number> = {
     evacuation_bell: 0,
-    incendiary_purge: 0,
-    solar_flare: 0,
-    hysteria_shriek: 0,
-    burrow_eruption: 0,
-    miasma_cloud: 0,
+    incendiary_purge: isOutbreak ? 32 : isSiege ? 16 : 8,
+    solar_flare: isOutbreak ? 28 : isSiege ? 14 : 8,
+    hysteria_shriek: isOutbreak ? 62 : isSiege ? 28 : 16,
+    burrow_eruption: isOutbreak ? 75 : isSiege ? 32 : 18,
+    miasma_cloud: isOutbreak ? 56 : isSiege ? 24 : 14,
   };
 
   const state: WorldState = {
@@ -322,7 +354,7 @@ export function createInitialWorldState(options: {
     darkness: 0,
     outbreakPhase: sc.startPhase,
     weather: sc.initialWeather,
-    weatherTimer: 48,
+    weatherTimer: 52,
     weatherIntensity: sc.initialWeather === 'clear' ? 0 : 0.7,
 
     myceliumGrid,
@@ -386,10 +418,14 @@ export function createInitialWorldState(options: {
     beacons: [],
     zoneEffects: [],
     props: createInitialProps(rng),
+    combatVfx: [],
+    threatAlerts: [],
 
-    healthyAiTimer: 1.5,
-    infectedAiTimer: 1.8,
-    ambientWaveTimer: 16,
+    healthyAiTimer: 3.5,
+    infectedAiTimer: 4.5,
+    ambientWaveTimer: isOutbreak ? 38 : isSiege ? 20 : 12,
+    waveWarned: false,
+    threatHornCooldown: 0,
 
     selectedNodeId: null,
     inspected: { kind: null, id: 0 },
@@ -442,6 +478,7 @@ export function createInitialWorldState(options: {
     const preset = HEALTHY_COAT_PRESETS[i % HEALTHY_COAT_PRESETS.length]!;
     const role = civilianRoles[i]!;
     const cx = civPositions[i]!;
+    const carrying = role === 'hauling_crates' && i % 2 === 0;
     const civ: CivilianPony = {
       id: allocateId(state),
       name: `Civil ${HEALTHY_NAMES[(i + 7) % HEALTHY_NAMES.length]}`,
@@ -454,9 +491,9 @@ export function createInitialWorldState(options: {
       viralLoad: 0,
       panic: 0,
       state: role,
-      stateTimer: rng.range(3, 9),
-      targetX: cx,
-      carryingCrate: role === 'hauling_crates' && i % 2 === 0,
+      stateTimer: rng.range(4, 10),
+      targetX: carrying ? HEALTHY_BASE_X + 38 : cx,
+      carryingCrate: carrying,
       partnerId: null,
       coatColor: preset.coat,
       coatDark: preset.dark,
@@ -487,9 +524,9 @@ export function createInitialWorldState(options: {
     { kind: 'ash_beetle', x: 1290, name: 'Escarabajo de Ceniza' },
     { kind: 'ash_beetle', x: 1640, name: 'Escarabajo de Ceniza' },
     { kind: 'ash_beetle', x: 2150, name: 'Escarabajo de Ceniza' },
-    { kind: 'amber_scorpion', x: 1445, name: 'Escorpión de Ámbar' },
-    { kind: 'amber_scorpion', x: 1795, name: 'Escorpión de Ámbar' },
-    { kind: 'amber_scorpion', x: 2070, name: 'Escorpión de Ámbar' },
+    { kind: 'amber_scorpion', x: 1470, name: 'Escorpión de Ámbar' },
+    { kind: 'amber_scorpion', x: 1815, name: 'Escorpión de Ámbar' },
+    { kind: 'amber_scorpion', x: 2085, name: 'Escorpión de Ámbar' },
     { kind: 'carrion_vulture', x: 1550, name: 'Buitre Carroñero' },
     { kind: 'carrion_vulture', x: 1980, name: 'Buitre Carroñero' },
     { kind: 'carrion_vulture', x: 2290, name: 'Buitre Carroñero' },
@@ -522,38 +559,40 @@ export function createInitialWorldState(options: {
 
   // Initial combat squads & fortifications based on scenario
   // Healthy starting detachment
-  spawnUnit(state, 'sapper', 390, rng, { stance: 'harvest' });
-  spawnUnit(state, 'guard', 660, rng, { stance: 'hold' });
-  spawnUnit(state, 'guard', 710, rng, { stance: 'hold' });
-  spawnUnit(state, 'crossbow', 630, rng, { stance: 'hold' });
-  spawnUnit(state, 'medic', 590, rng, { stance: 'hold' });
-  spawnUnit(state, 'pegasus_lancer', 740, rng, { stance: 'hold' });
+  spawnUnit(state, 'sapper', 420, rng, { stance: 'harvest' });
+  spawnUnit(state, 'guard', 680, rng, { stance: 'hold' });
+  spawnUnit(state, 'guard', 730, rng, { stance: 'hold' });
+  spawnUnit(state, 'crossbow', 640, rng, { stance: 'hold' });
+  spawnUnit(state, 'medic', 595, rng, { stance: 'hold' });
+  spawnUnit(state, 'pegasus_lancer', 760, rng, { stance: 'hold' });
 
-  // Infected starting nest pack (MOST start unalerted in their own biome doing wall-bonking & clowning!)
+  // Infected starting nest pack (calm & seemingly harmless in their own biome during opening!)
   spawnUnit(state, 'erratic', 2740, rng, { alerted: false, stance: 'hold' });
   spawnUnit(state, 'erratic', 2925, rng, { alerted: false, stance: 'hold' });
   spawnUnit(state, 'erratic', 3115, rng, { alerted: false, stance: 'hold' });
   spawnUnit(state, 'erratic', 3245, rng, { alerted: false, stance: 'hold' });
-  spawnUnit(state, 'spore_weaver', 2660, rng, { alerted: true, stance: 'advance' });
-  spawnUnit(state, 'winged_stalker', 2810, rng, { alerted: false, stance: 'hold' });
-  spawnUnit(state, 'bloater', 3020, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'spore_weaver', 2890, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'winged_stalker', 2860, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'bloater', 3040, rng, { alerted: false, stance: 'hold' });
 
-  // Force first two idle nest erratics right into goofy wall_bonking & clowning so players see it immediately!
+  // Force first idle nest erratics right into goofy wall_bonking & clowning so players see it immediately!
   const nestErratics = state.units.filter((u) => u.kind === 'erratic');
   if (nestErratics[0]) {
     nestErratics[0].state = 'wall_bonking';
     nestErratics[0].bonkWallX = NEST_BONK_WALL_XS[0];
-    nestErratics[0].x = NEST_BONK_WALL_XS[0] - 18;
+    nestErratics[0].x = NEST_BONK_WALL_XS[0] - 16;
+    nestErratics[0].z = 0.1;
     nestErratics[0].facing = 1;
   }
   if (nestErratics[1]) {
     nestErratics[1].state = 'clowning';
-    nestErratics[1].stateTimer = 5;
+    nestErratics[1].stateTimer = 6;
   }
   if (nestErratics[2]) {
     nestErratics[2].state = 'wall_bonking';
     nestErratics[2].bonkWallX = NEST_BONK_WALL_XS[2];
-    nestErratics[2].x = NEST_BONK_WALL_XS[2] - 18;
+    nestErratics[2].x = NEST_BONK_WALL_XS[2] - 16;
+    nestErratics[2].z = 0.1;
     nestErratics[2].facing = 1;
   }
 
@@ -564,16 +603,16 @@ export function createInitialWorldState(options: {
     buildTowerOnNode(state, state.buildNodes[6]!, 'bone_wall');
     buildTowerOnNode(state, state.buildNodes[7]!, 'bile_cyst');
     spawnUnit(state, 'purifier', 780, rng, { stance: 'hold' });
-    spawnUnit(state, 'sapper', 440, rng, { stance: 'harvest' });
-    spawnUnit(state, 'ripper', 2620, rng, { alerted: true, stance: 'advance' });
-    spawnUnit(state, 'howler', 2740, rng, { alerted: false, stance: 'hold' });
+    spawnUnit(state, 'sapper', 460, rng, { stance: 'harvest' });
+    spawnUnit(state, 'ripper', 2680, rng, { alerted: false, stance: 'hold' });
+    spawnUnit(state, 'howler', 2780, rng, { alerted: false, stance: 'hold' });
   }
 
   if (options.scenario === 'total_collapse') {
     buildTowerOnNode(state, state.buildNodes[2]!, 'watchtower');
     buildTowerOnNode(state, state.buildNodes[5]!, 'brood_burrow');
     spawnUnit(state, 'hero_dawn', 860, rng, { stance: 'hold' });
-    spawnUnit(state, 'apex_moth', 2690, rng, { alerted: true, stance: 'advance' });
+    spawnUnit(state, 'apex_moth', 2740, rng, { alerted: false, stance: 'hold' });
   }
 
   // Chronicle intro

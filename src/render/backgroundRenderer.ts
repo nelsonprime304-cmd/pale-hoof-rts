@@ -318,25 +318,46 @@ export function renderGroundAndStructures(
     }
   }
 
-  // 3. Persistent Gore & Scorch Decals on the combat road
+  // 3. Persistent Seeded Gore, Bone & Burrow Crater Decals on the combat road
   for (const d of state.decals) {
-    if (d.x < camX - 30 || d.x > camX + viewW + 30) continue;
+    if (d.x < camX - 36 || d.x > camX + viewW + 36) continue;
     const sx = Math.round(d.x - camX);
     const sy = zToScreenY(d.z);
+    const j1 = (d.seed % 7) - 3;
+    const j2 = ((d.seed >> 3) % 5) - 2;
+    const j3 = ((d.seed >> 6) % 9) - 4;
+
     if (d.kind === 'blood_pool') {
-      pEllipse(ctx, sx, sy, d.size, Math.max(2, Math.round(d.size * 0.38)), PAL.bloodDark);
-      pEllipse(ctx, sx - 1, sy, Math.round(d.size * 0.65), Math.max(1, Math.round(d.size * 0.22)), PAL.bloodMid);
+      pEllipse(ctx, sx, sy, d.size, Math.max(2, Math.round(d.size * 0.36)), PAL.bloodDark);
+      pEllipse(ctx, sx + j1, sy + (j2 & 1), Math.max(2, Math.round(d.size * 0.6)), Math.max(1, Math.round(d.size * 0.24)), PAL.bloodMid);
+      px(ctx, sx - d.size - 2 + j2, sy + 1, PAL.bloodDark, 3, 2);
+      px(ctx, sx + d.size + j1, sy - 1, PAL.bloodFresh, 2, 1);
     } else if (d.kind === 'viscera') {
       pEllipse(ctx, sx, sy, d.size, Math.max(2, Math.round(d.size * 0.4)), PAL.bloodDry);
-      px(ctx, sx - 3, sy - 1, PAL.fleshMid, 3, 2);
-      px(ctx, sx + 2, sy, PAL.bone, 2, 1);
-      px(ctx, sx - 1, sy + 1, PAL.bloodBright, 2, 1);
+      pEllipse(ctx, sx + j1, sy, Math.round(d.size * 0.55), 2, PAL.bloodDark);
+      px(ctx, sx - 4 + j2, sy - 1, PAL.fleshMid, 4, 2);
+      px(ctx, sx + j1, sy, PAL.fleshPale, 3, 1);
+      px(ctx, sx + 3 + j2, sy, PAL.bone, 2, 1);
+      px(ctx, sx - 1 + j3, sy + 1, PAL.bloodBright, 2, 1);
+    } else if (d.kind === 'bone_bits') {
+      px(ctx, sx - 4 + j1, sy, PAL.bloodDry, 8, 2);
+      px(ctx, sx - 3 + j2, sy - 1, PAL.boneShadow, 4, 1);
+      px(ctx, sx + 2 + j1, sy, PAL.bone, 3, 2);
+      px(ctx, sx - 5, sy + 1, PAL.bone, 2, 1);
     } else if (d.kind === 'bile_stain') {
       pEllipse(ctx, sx, sy, d.size, Math.max(2, Math.round(d.size * 0.38)), PAL.bileDark);
-      px(ctx, sx - 2, sy - 1, PAL.bileLight, 4, 2);
+      pEllipse(ctx, sx + j1, sy, Math.round(d.size * 0.5), 2, PAL.bileMid);
+      px(ctx, sx - 2 + j2, sy - 1, PAL.bileLight, 4, 2);
+    } else if (d.kind === 'burrow_hole') {
+      pEllipse(ctx, sx, sy, d.size + 2, 7, PAL.ink);
+      pEllipse(ctx, sx, sy, d.size - 1, 5, PAL.bloodDry);
+      pEllipse(ctx, sx, sy + 1, Math.round(d.size * 0.6), 3, PAL.abyss);
+      px(ctx, sx - d.size + 2, sy - 4, PAL.fleshMid, 4, 2);
+      px(ctx, sx + d.size - 6, sy - 3, PAL.bone, 3, 2);
+      px(ctx, sx - 3, sy - 5, PAL.bloodBright, 5, 2);
     } else if (d.kind === 'scorch') {
       pEllipse(ctx, sx, sy, d.size, Math.max(2, Math.round(d.size * 0.35)), PAL.abyss);
-      px(ctx, sx - 2, sy, PAL.slateDark, 4, 1);
+      px(ctx, sx - 2 + j2, sy, PAL.slateDark, 5, 1);
     }
   }
 

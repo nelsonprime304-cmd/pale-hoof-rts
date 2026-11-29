@@ -64,6 +64,8 @@ export class HudController {
   private setupDifficulty: DifficultyId = 'cuarentena';
   private manualTab: 'healthy' | 'infected' | 'towers' | 'controls' = 'healthy';
   private lastHudSignature = '';
+  private lastToastEntryId = 0;
+  private toastTimeout: number | null = null;
 
   constructor(private cb: HudCallbacks) {
     this.bindStaticButtons();
@@ -75,6 +77,16 @@ export class HudController {
     const node = document.getElementById(id);
     if (!node) throw new Error(`Missing DOM element #${id}`);
     return node as T;
+  }
+
+  public showToast(msg: string, severity: 'info' | 'warn' | 'horror' = 'warn'): void {
+    const el = this.el('hud-toast');
+    el.textContent = msg;
+    el.className = `hud-toast ${severity}`;
+    if (this.toastTimeout !== null) window.clearTimeout(this.toastTimeout);
+    this.toastTimeout = window.setTimeout(() => {
+      el.classList.add('hidden');
+    }, 3400);
   }
 
   private bindStaticButtons(): void {
@@ -102,6 +114,7 @@ export class HudController {
       this.el('title-screen').classList.add('hidden');
       this.el('game-hud').classList.remove('hidden');
       this.el('victory-modal').classList.add('hidden');
+      this.lastToastEntryId = 0;
       this.cb.onStartMatch({
         mode: this.setupMode,
         scenario: this.setupScenario,
@@ -112,6 +125,23 @@ export class HudController {
 
     this.el('btn-title-manual').addEventListener('click', () => {
       this.el('manual-modal').classList.remove('hidden');
+    });
+
+    // Critical Viral Alert quick-jump pill (instant Quarantine Triage on PC & mobile!)
+    this.el('btn-viral-alert').addEventListener('click', () => {
+      const state = this.cb.getState();
+      const crit = state.units
+        .filter((u) => u.faction === 'healthy' && u.hp > 0 && u.viralLoad >= 65)
+        .sort((a, b) => b.viralLoad - a.viralLoad)[0];
+      if (!crit) return;
+      const cam = this.cb.getCamera();
+      const span = 640 / cam.zoom;
+      cam.x = Math.max(0, Math.min(3600 - span, crit.x - span * 0.5));
+      for (const u of state.units) u.selected = false;
+      if (state.playerFaction === 'healthy') crit.selected = true;
+      state.selectedNodeId = null;
+      state.inspected = { kind: 'unit', id: crit.id };
+      this.forceRefresh();
     });
 
     // Top bar controls
@@ -294,6 +324,25 @@ export class HudController {
           : ''
     }`;
 
+    // Critical Viral Alert Pill in top bar
+    const critCount = state.units.filter(
+      (u) => u.faction === 'healthy' && u.hp > 0 && u.viralLoad >= 65,
+    ).length;
+    const viralPill = this.el('btn-viral-alert');
+    viralPill.classList.toggle('hidden', critCount === 0);
+    if (critCount > 0) {
+      viralPill.textContent = `☣ CRÍTICO (${critCount})`;
+    }
+
+    // Surface critical horror/danger chronicle events via ephemeral top Toast (visible even in mobile landscape!)
+    const newest = state.chronicle[0];
+    if (newest && newest.id !== this.lastToastEntryId) {
+      this.lastToastEntryId = newest.id;
+      if (newest.severity === 'horror' || newest.severity === 'danger') {
+        this.showToast(newest.text, 'horror');
+      }
+    }
+
     this.el('btn-tactical-pause').textContent = state.tacticalPause ? '▶ REANUDAR' : '⏸ PAUSA [ESP]';
     this.el('btn-tactical-pause').classList.toggle('active', state.tacticalPause);
     this.el('btn-speed').textContent = `${state.speed}×`;
@@ -459,16 +508,30 @@ export class HudController {
 
     deck.querySelectorAll<HTMLButtonElement>('[data-train]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        trainUnit(state, faction, btn.dataset.train as UnitKind, this.cb.getRng());
+        const kind = btn.dataset.train as UnitKind;
+        const check = canTrainUnit(state, faction, kind);
+        if (!check.ok) {
+          this.showToast(`${UNIT_SPECS[kind].shortName}: ${check.reason ?? 'No disponible'}`, 'warn');
+          return;
+        }
+        trainUnit(state, faction, kind, this.cb.getRng());
         this.forceRefresh();
       });
     });
     deck.querySelectorAll<HTMLButtonElement>('[data-ability]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const abId = btn.dataset.ability as AbilityId;
+        const check = canTriggerAbility(state, faction, abId);
+        if (!check.ok) {
+          this.showToast(`${ABILITY_SPECS[abId].shortName}: ${check.reason ?? 'No disponible'}`, 'warn');
+          return;
+        }
         const spec = ABILITY_SPECS[abId];
         if (spec.needsTargetX) {
           state.targetingAbility = state.targetingAbility === abId ? null : abId;
+          if (state.targetingAbility) {
+            this.showToast(`Toca el terreno para lanzar ${spec.shortName}`, 'info');
+          }
         } else {
           triggerAbility(state, faction, abId, 1800, this.cb.getRng());
         }
@@ -533,11 +596,15 @@ export class HudController {
         this.forceRefresh();
       });
       deck.querySelector('#btn-node-upgrade')?.addEventListener('click', () => {
-        upgradeTower(state, faction, node.id);
+        if (!upgradeTower(state, faction, node.id)) {
+          this.showToast('Recursos insuficientes o nivel máximo alcanzado', 'warn');
+        }
         this.forceRefresh();
       });
       deck.querySelector('#btn-node-repair')?.addEventListener('click', () => {
-        repairTower(state, faction, node.id);
+        if (!repairTower(state, faction, node.id)) {
+          this.showToast('Salud completa o faltan 25 recursos', 'warn');
+        }
         this.forceRefresh();
       });
       deck.querySelector('#btn-node-raze')?.addEventListener('click', () => {
@@ -547,7 +614,6 @@ export class HudController {
       return;
     }
 
-    // Empty tactical node -> offer all 5 asymmetric towers for this faction!
     const towerOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
     const btns = towerOrder
       .map((kind) => {
@@ -577,7 +643,13 @@ export class HudController {
     });
     deck.querySelectorAll<HTMLButtonElement>('[data-build]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        constructTower(state, faction, node.id, btn.dataset.build as TowerKind);
+        const kind = btn.dataset.build as TowerKind;
+        const check = canConstructTower(state, faction, node.id, kind);
+        if (!check.ok) {
+          this.showToast(`${TOWER_SPECS[kind].shortName}: ${check.reason ?? 'No disponible'}`, 'warn');
+          return;
+        }
+        constructTower(state, faction, node.id, kind);
         this.forceRefresh();
       });
     });
@@ -625,6 +697,33 @@ export class HudController {
       }
     }
 
+    if (ins.kind === 'node') {
+      const node = state.buildNodes.find((n) => n.id === ins.id);
+      if (node) {
+        const t = node.tower;
+        box.innerHTML = `
+          <div class="ins-header ${t ? t.faction : 'neutral'}"><strong>${node.label}</strong><span>${t ? `${TOWER_SPECS[t.kind].shortName} Nv.${t.level}` : 'Nodo Libre'}</span></div>
+          ${
+            t
+              ? `<div class="ins-bars"><div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((t.hp / t.maxHp) * 100)}%"></i></div><b>${Math.ceil(t.hp)}/${t.maxHp}</b></div></div>
+                 <div class="ins-desc">${TOWER_SPECS[t.kind].description}</div>`
+              : `<div class="ins-desc">Cimiento táctico vacío. En el Desierto requiere tropas aliadas cercanas para fortificarlo.</div>`
+          }
+        `;
+        return;
+      }
+    }
+
+    if (ins.kind === 'base') {
+      const base = ins.id === 1 ? state.healthyBase : state.infectedBase;
+      box.innerHTML = `
+        <div class="ins-header ${base.faction}"><strong>${base.name}</strong><span>Torre Principal</span></div>
+        <div class="ins-bars"><div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((base.hp / base.maxHp) * 100)}%"></i></div><b>${Math.ceil(base.hp)}/${base.maxHp}</b></div></div>
+        <div class="ins-desc">${base.faction === 'healthy' ? 'Si cae el Bastión, el Refugio sucumbe a la plaga.' : 'Destruye el Corazón del Nido para purgar el brote.'}</div>
+      `;
+      return;
+    }
+
     if (ins.kind === 'civilian') {
       const c = state.civilians.find((x) => x.id === ins.id);
       if (c) {
@@ -650,7 +749,7 @@ export class HudController {
           <div class="ins-bars">
             <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((f.hp / f.maxHp) * 100)}%"></i></div><b>${Math.ceil(f.hp)}/${f.maxHp}</b></div>
           </div>
-          <div class="ins-desc">Otorga +${f.biomassValue} Biomasa si es cazada por Infectados.</div>
+          <div class="ins-desc">Otorga +${f.biomassValue} Biomasa (Infectados)${f.kind === 'amber_scorpion' ? ' o +15 Ámbar (Sanos)' : ''}.</div>
         `;
         return;
       }
@@ -661,18 +760,17 @@ export class HudController {
       if (v) {
         box.innerHTML = `
           <div class="ins-header neutral"><strong>${v.corrupted ? 'Veta Corrupta (Esporas)' : 'Veta de Cristal Ámbar'}</strong><span>Desierto Neutral</span></div>
-          <div class="ins-state">${v.corrupted ? 'Generando Esporas y Micelio' : `Reserva: ${Math.ceil(v.amberRemaining)}/${v.amberMax}`}</div>
-          <div class="ins-desc">${v.corrupted ? 'Infectada por un Tejedor de Esporas.' : 'Los Zapadores extraen Ámbar; los Tejedores pueden corromperla.'}</div>
+          <div class="ins-state">${v.corrupted ? `Corrupción ${Math.round(v.corruptProgress)}% (Purificable)` : `Reserva: ${Math.ceil(v.amberRemaining)}/${v.amberMax}`}</div>
+          <div class="ins-desc">${v.corrupted ? 'Un Purificador, Faro Solar o Purga Incendiaria puede limpiarla de nuevo.' : 'Los Zapadores extraen Ámbar; los Tejedores pueden corromperla.'}</div>
         `;
         return;
       }
     }
 
-    // Default inspector summary
     box.innerHTML = `
       <div class="ins-header neutral"><strong>INSPECTOR TÁCTICO</strong><span>3 Biomas Vivos</span></div>
       <div class="ins-desc">
-        Haz clic en cualquier poni sano, civil del fondo, fauna del desierto o infectado para ver su IA individual, Carga Viral y Moral en vivo.
+        Toca cualquier poni, civil, fauna, veta, nodo o torre para inspeccionar su IA individual, Moral y Carga Viral.
       </div>
     `;
   }
@@ -749,11 +847,10 @@ export class HudController {
     } else {
       body.innerHTML = `
         <div class="controls-doc">
-          <div><strong>Cámara y Biomas:</strong> <code>WASD</code> / <code>← →</code> / Arrastre con botón central / Clic o arrastre en el Minimapa · <code>F1</code> Refugio, <code>F2</code> Desierto, <code>F3</code> Nido · Rueda o <code>Z</code> Zoom 1×/2×.</div>
-          <div><strong>Órdenes RTS:</strong> <code>Clic Izq</code> seleccionar o inspeccionar cualquier poni/civil/nodo · <code>Arrastre Izq</code> caja de escuadrón · <code>Clic Der</code> mover, enfocar fuego o colocar Baliza de Feromona (Infectados).</div>
-          <div><strong>Tiempo y Cuarentena:</strong> <code>Espacio</code> Pausa Táctica (puedes construir, dar órdenes e inspeccionar síntomas en pausa) · <code>[</code> / <code>]</code> Velocidad · <code>X</code> Sacrificio de Cuarentena en un poni sano con ≥25% Carga Viral.</div>
-          <div><strong>Atajos de Combate:</strong> <code>1–8</code> Reclutar unidades · <code>Q / W / E</code> Habilidades de Comandante · <code>ESC</code> Menú / Cancelar.</div>
-          <div><strong>Ecosistema Vivo:</strong> En el Refugio los civiles comen, charlan y juntan cajas (+Suministros), pero huyen al Búnker si se acercan infectados. En el Desierto hay vetas de Ámbar y fauna (escorpiones, escarabajos, buitres carroñeros). En el Nido, los infectados tranquilos parecen inofensivos (chocan contra muros y hacen payasadas) hasta que huelen presa o cae la Luna de Sangre.</div>
+          <div><strong>Controles Móvil (Táctil):</strong> Arrastra con un dedo el mapa o el minimapa para explorar los 3 biomas · Toque corto selecciona/inspecciona ponis y Nodos de torre · Usa <code>Selec. Ejército</code> + <code>Orden Táctil</code> o mantén pulsado ~0.4 s en el terreno para ordenar Mover/Atacar/Feromona · Toca las alertas rojas de los bordes o <code>☣ CRÍTICO</code> para saltar directo a la emergencia.</div>
+          <div><strong>Controles PC:</strong> <code>WASD</code> / <code>← →</code> / botón central · <code>F1/F2/F3</code> Biomas · <code>Z</code> o Rueda Zoom <code>1×/2×</code> · <code>Espacio</code> Pausa Táctica · <code>1–8</code> Tropas (o <code>1–5</code> Torres) · <code>Q/W/E</code> Habilidades · <code>X</code> Sacrificio de Cuarentena.</div>
+          <div><strong>Sinergias Tácticas Clave:</strong> <strong>Guardias</strong> en <code>Mantener</code> o junto a Barricadas ganan Muro de Escudos (+5 Armadura y -40% daño explosivo) · <strong>Ballesteros</strong> ralentizan (-28%) · <strong>Purificadores y Faros Incendiarios</strong> <em>cauterizan</em> Hinchados impidiendo que exploten y purifican vetas corruptas · De noche, la <strong>Luz</strong> anula el bono nocturno de los Infectados.</div>
+          <div><strong>Contrajuego:</strong> La <strong>Eclosión Subterránea</strong> se telegrafía 2.8 s con temblor y grieta: lanzar <strong>Purga Incendiaria</strong> sobre el túnel naciente calcina casi toda la camada.</div>
         </div>`;
     }
   }

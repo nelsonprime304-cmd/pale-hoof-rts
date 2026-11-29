@@ -13,8 +13,8 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23120d0e'/%3E%3Cpath d='M4 3h8v7l-2 3H6l-2-3V3z' fill='%23c8bca8'/%3E%3Crect x='5' y='6' width='2' height='2' fill='%238f2424'/%3E%3Crect x='9' y='6' width='2' height='2' fill='%238f2424'/%3E%3C/svg%3E"
     />
-    <script type="module" crossorigin src="./assets/index-DKhGfwbP.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BIn19MGV.css">
+    <script type="module" crossorigin src="./assets/index-DooALbMP.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CFWBX6gA.css">
   </head>
   <body>
     <main id="app-shell">
@@ -46,6 +46,7 @@
               <span id="hud-weather" class="weather-tag">☀ CENIZA DESPEJADA</span>
             </div>
             <div class="clock-controls">
+              <button id="btn-viral-alert" class="bar-btn viral-pill hidden" title="Saltar al poni con contagio crítico">☣ CRÍTICO (0)</button>
               <button id="btn-tactical-pause" class="bar-btn" title="Pausa Táctica (Espacio)">⏸ PAUSA [ESP]</button>
               <button id="btn-speed" class="bar-btn" title="Velocidad de simulación">1×</button>
               <button id="btn-zoom" class="bar-btn" title="Zoom entero pixel-perfect (Z o Rueda)">ZOOM 1×</button>
@@ -57,7 +58,7 @@
 
           <section class="faction-strip infected-strip" aria-label="Recursos Plaga Infectada">
             <div class="stat-pill base-hp" title="Integridad del Corazón del Nido">
-              <span>NIDO</span><b id="hud-i-base">2800</b>
+              <span>NIDO</span><b id="hud-i-base">3800</b>
             </div>
             <div class="stat-pill" title="Tamaño de la horda infectada">
               <span>HORDA</span><b id="hud-i-pop">0/34</b>
@@ -71,6 +72,8 @@
             <div class="strip-title">PLAGA</div>
           </section>
         </header>
+
+        <div id="hud-toast" class="hud-toast hidden"></div>
 
         <!-- BOTTOM COMMAND DOCK -->
         <footer id="bottom-dock">

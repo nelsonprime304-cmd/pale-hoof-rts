@@ -4,6 +4,7 @@ import {
   HEALTHY_BASE_X,
   INFECTED_BASE_X,
   NEST_BONK_WALL_XS,
+  TOWER_SPECS,
   UNIT_SPECS,
   WORLD_WIDTH,
 } from '../core/constants';
@@ -21,15 +22,20 @@ import {
   damageTower,
   damageUnit,
   getMyceliumAt,
+  isLitAt,
+  spawnCombatVfx,
   spawnFloatingText,
   spawnParticle,
   spawnProjectile,
 } from './combat';
 
 /**
- * Deep Individual Utility + FSM AI for every Healthy & Infected combat pony.
- * Each pony thinks independently about kiting, aerial diving, mining, viral purging,
- * morale panic, corpse feeding, and the eerie "seemingly harmless" Nest behaviors!
+ * Deep Individual Utility + FSM AI for every Healthy & Infected combat pony:
+ * - Solid wall collision (barricades & bone walls genuinely block ground pushes!)
+ * - Active class identities (Guard Shield Wall, Crossbow Slow, Pegasus Dive Bonus,
+ *   Purifier Cauterization & Vein Cleansing, Arcanista Area Purge, Errático Pack Frenzy)
+ * - Mechanical Light vs Darkness at Blood Moon night!
+ * - Reliable player orders, hold leash, Sapper survival vs Scorpions, and Nest wall-bonking antics!
  */
 export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void {
   for (let i = state.units.length - 1; i >= 0; i--) {
@@ -39,17 +45,19 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
       continue;
     }
 
+    const spec = UNIT_SPECS[u.kind];
     u.animTime += dt;
     if (u.hitFlash > 0) u.hitFlash = Math.max(0, u.hitFlash - dt);
     if (u.attackTimer > 0) u.attackTimer = Math.max(0, u.attackTimer - dt);
     if (u.frenzyTimer > 0) u.frenzyTimer = Math.max(0, u.frenzyTimer - dt);
     if (u.bonkCooldown > 0) u.bonkCooldown = Math.max(0, u.bonkCooldown - dt);
+    if (u.slowTimer > 0) u.slowTimer = Math.max(0, u.slowTimer - dt);
     if (u.speechTimer > 0) {
       u.speechTimer -= dt;
       if (u.speechTimer <= 0) u.speechGlyph = null;
     }
+    u.lastAttackProgress = spec.attackCooldown > 0 ? Math.max(0, u.attackTimer / spec.attackCooldown) : 0;
 
-    // Mutating healthy units cannot move or act until transformation completes
     if (u.state === 'mutating') {
       u.vx = 0;
       u.vz = 0;
@@ -62,12 +70,31 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
       updateInfectedPonyAI(state, u, dt, rng);
     }
 
-    // Gentle Z-band depth separation so ponies spread naturally across the 2.5D road
+    // Solid Wall Collision: ground units cannot walk straight past enemy Barricades / Bone Walls!
+    if (!spec.isFlying) {
+      enforceSolidWallCollision(state, u);
+    }
+
+    // Balanced Z-band depth separation (deterministic tie-breaker by ID)
     applyDepthSeparation(state, u, dt);
 
-    // Clamp to world boundaries
     u.x = Math.max(120, Math.min(WORLD_WIDTH - 120, u.x));
     u.z = Math.max(0.1, Math.min(0.92, u.z));
+  }
+}
+
+function enforceSolidWallCollision(state: WorldState, u: CombatUnit): void {
+  const enemyFaction = u.faction === 'healthy' ? 'infected' : 'healthy';
+  for (const node of state.buildNodes) {
+    if (!node.tower || node.tower.faction !== enemyFaction || node.tower.hp <= 0) continue;
+    if (!TOWER_SPECS[node.tower.kind].isWall) continue;
+    if (u.faction === 'healthy' && u.x > node.x - 22 && u.x < node.x + 12) {
+      u.x = node.x - 22;
+      if (u.vx > 0) u.vx = 0;
+    } else if (u.faction === 'infected' && u.x < node.x + 22 && u.x > node.x - 12) {
+      u.x = node.x + 22;
+      if (u.vx < 0) u.vx = 0;
+    }
   }
 }
 
@@ -80,7 +107,8 @@ function applyDepthSeparation(state: WorldState, u: CombatUnit, dt: number): voi
     if (dx < 16) {
       const dz = u.z - other.z;
       if (Math.abs(dz) < 0.14) {
-        pushZ += (dz >= 0 ? 1 : -1) * 0.45;
+        const dir = dz === 0 ? (u.id > other.id ? 1 : -1) : dz > 0 ? 1 : -1;
+        pushZ += dir * 0.45;
       }
     }
   }
@@ -90,15 +118,18 @@ function applyDepthSeparation(state: WorldState, u: CombatUnit, dt: number): voi
 function getEffectiveSpeed(state: WorldState, u: CombatUnit): number {
   const spec = UNIT_SPECS[u.kind];
   let spd = spec.speed;
+  if (u.slowTimer > 0) {
+    spd *= 0.72; // Crossbow Containment Bolt slow!
+  }
   if (u.faction === 'healthy') {
-    if (u.viralLoad >= 65) spd *= 0.72;
+    if (u.viralLoad >= 65) spd *= 0.74;
     else if (u.viralLoad >= 30) spd *= 0.88;
-    if (state.weather === 'sandstorm' && u.x > 1160 && u.x < 2440) spd *= 0.85;
+    if (state.weather === 'sandstorm' && u.x > 1160 && u.x < 2440) spd *= 0.86;
   } else {
-    // Infected gain night speed & mycelium speed & bloodlust frenzy!
-    if (state.isNight) spd *= 1.2;
+    // Mechanical Light vs Darkness: Night speed buff ONLY applies in darkness!
+    if (state.isNight && !isLitAt(state, u.x)) spd *= 1.2;
     if (getMyceliumAt(state, u.x) > 0.25 && !spec.isFlying) spd *= 1.12;
-    if (u.frenzyTimer > 0) spd *= 1.28;
+    if (u.frenzyTimer > 0) spd *= 1.26;
   }
   return spd;
 }
@@ -111,11 +142,47 @@ function updateHealthyPonyAI(
 ): void {
   const spec = UNIT_SPECS[u.kind];
   const speed = getEffectiveSpeed(state, u);
+  const lit = isLitAt(state, u.x);
 
-  // Morale recovery near Bastion / Heroes / Guards; fear drain near Howlers / Apex Infected
-  let moraleDelta = 1.4;
-  if (u.x < 750) moraleDelta += 3.0;
-  if (state.isNight && u.x > 1100) moraleDelta -= 1.2;
+  // Active Hero Trait: Arcanista de la Corona passive Area Viral Purge pulse every ~3s without interrupting her beam!
+  if (u.kind === 'hero_crown') {
+    u.stateTimer -= dt;
+    if (u.stateTimer <= 0) {
+      u.stateTimer = 2.8;
+      let purgedAny = false;
+      for (const ally of state.units) {
+        if (ally.faction === 'healthy' && ally.hp > 0 && Math.abs(ally.x - u.x) <= 125) {
+          if (ally.viralLoad > 0 && ally.state !== 'mutating') {
+            ally.viralLoad = Math.max(0, ally.viralLoad - 22);
+            purgedAny = true;
+          }
+          if (ally.hp < ally.maxHp) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + 14);
+            purgedAny = true;
+          }
+        }
+      }
+      if (purgedAny) {
+        spawnCombatVfx(state, {
+          kind: 'howl_ring',
+          x: u.x,
+          y: 16,
+          z: u.z,
+          facing: u.facing,
+          life: 0.4,
+          maxLife: 0.4,
+          color: PAL.tallowPale,
+          radius: 95,
+        });
+        emitSound(state, 'heal_chime', u.x, 0.45);
+      }
+    }
+  }
+
+  // Morale dynamics (light & heroes stabilize morale; night darkness & Howlers/Apex drain it)
+  let moraleDelta = 1.6;
+  if (u.x < 780 || lit) moraleDelta += 2.6;
+  if (state.isNight && !lit && u.x > 1100) moraleDelta -= 1.8;
 
   for (const other of state.units) {
     if (other.hp <= 0 || other.id === u.id) continue;
@@ -125,13 +192,12 @@ function updateHealthyPonyAI(
       if (os.moraleAura && d < 160) moraleDelta += os.moraleAura * 0.35;
     } else if (other.faction === 'infected') {
       const os = UNIT_SPECS[other.kind];
-      if (os.fearAura && d < 185) moraleDelta -= os.fearAura * 0.45;
+      if (os.fearAura && d < 185) moraleDelta -= os.fearAura * 0.42;
     }
   }
   if (spec.isHero) moraleDelta += 10;
   u.morale = Math.max(0, Math.min(100, u.morale + moraleDelta * dt));
 
-  // PANIC STATE: if morale breaks (< 20), bolt back toward the Bastion!
   if (u.morale < 20 && !spec.isHero) {
     u.state = 'panicking';
     u.facing = -1;
@@ -147,7 +213,6 @@ function updateHealthyPonyAI(
     return;
   }
 
-  // Explicit Retreat stance -> fall back toward Sanctuary / nearest Medbay
   if (u.stance === 'retreat') {
     const safeX = findNearestHealthyDropoffX(state, u.x);
     if (Math.abs(u.x - safeX) > 28) {
@@ -157,27 +222,16 @@ function updateHealthyPonyAI(
       return;
     }
     u.stance = 'hold';
+    u.holdAnchorX = safeX;
   }
 
-  // MEDIC & CROWN ARCHIVIST: Priority #1 = Purge high viral load, #2 = Heal HP, #3 = Incinerate corpses!
-  if (spec.canHeal) {
-    const handled = runMedicSupportAI(state, u, speed, dt, rng);
-    if (handled) return;
-  }
-
-  // SAPPER: Auto-mine Amber Crystal in Neutral Desert & repair damaged Healthy towers!
-  if (spec.canMine && u.stance !== 'hold' && u.orderTargetId === null) {
-    const handled = runSapperEconomyAI(state, u, speed, dt, rng);
-    if (handled) return;
-  }
-
-  // EXPLICIT PLAYER MOVE ORDER (if no enemy right in face or while moving)
+  // RESPECT EXPLICIT PLAYER MOVE ORDER (`orderX`) reliably for ALL classes (including Medics & Sappers!)
   if (u.orderX !== null && u.orderTargetId === null) {
     const distToOrder = Math.abs(u.orderX - u.x);
     if (distToOrder <= 14) {
       u.orderX = null;
       u.vx = 0;
-    } else if (u.stance === 'hold') {
+    } else {
       u.state = 'moving';
       moveUnitTowardX(u, u.orderX, speed, dt);
       maintainFlyingAltitude(u, dt, false);
@@ -185,9 +239,33 @@ function updateHealthyPonyAI(
     }
   }
 
-  // FIND BEST ENEMY TARGET
-  const sightMod = state.weather === 'sandstorm' && u.x > 1160 && u.x < 2440 ? 0.72 : 1.0;
+  // MEDIC SUPPORT: Priority #1 = Purge high viral load, #2 = Heal HP, #3 = Safe corpse incineration!
+  if (u.kind === 'medic') {
+    const handled = runMedicSupportAI(state, u, speed, dt, rng);
+    if (handled) return;
+  }
+
+  // SAPPER ECONOMY: Auto-mine Desert Amber, repair towers, and flee immediately from Scorpions/Infected!
+  if (spec.canMine && u.stance !== 'hold' && u.orderTargetId === null) {
+    const handled = runSapperEconomyAI(state, u, speed, dt, rng);
+    if (handled) return;
+  }
+
+  // SIGHT RANGE (reduced in desert sandstorms or unlit Blood Moon darkness!)
+  let sightMod = 1.0;
+  if (state.weather === 'sandstorm' && u.x > 1160 && u.x < 2440) sightMod *= 0.75;
+  if (state.isNight && !lit) sightMod *= 0.82;
   const effectiveSight = spec.sightRange * sightMod;
+
+  // Hold Leash: if standing in Hold stance, don't chase >115px away from holdAnchorX!
+  const holdAnchor = u.stance === 'hold' ? (u.holdAnchorX ?? u.x) : null;
+  if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 115) {
+    u.state = 'moving';
+    moveUnitTowardX(u, holdAnchor, speed, dt);
+    maintainFlyingAltitude(u, dt, false);
+    return;
+  }
+
   const target = acquireBestEnemyTarget(state, u, effectiveSight);
 
   if (target.unit) {
@@ -195,7 +273,7 @@ function updateHealthyPonyAI(
     const dist = Math.abs(enemy.x - u.x);
     const enemySpec = UNIT_SPECS[enemy.kind];
 
-    // INTELLIGENT KITING for Crossbowmen / Purifiers against close melee infected!
+    // Intelligent Kiting for Crossbowmen & Purifiers against melee threats
     if (
       !spec.isFlying &&
       spec.attackRange >= 120 &&
@@ -212,13 +290,11 @@ function updateHealthyPonyAI(
       return;
     }
 
-    // PEGASUS AERIAL DIVE ATTACK onto ground enemies!
     if (spec.isFlying && enemy.altitude < 22) {
       runAerialDiveAttack(state, u, enemy, speed, dt, rng);
       return;
     }
 
-    // Standard combat engagement
     u.facing = enemy.x >= u.x ? 1 : -1;
     if (dist <= spec.attackRange) {
       u.state = 'fighting';
@@ -229,10 +305,13 @@ function updateHealthyPonyAI(
       if (u.attackTimer <= 0) {
         performUnitAttack(state, u, enemy, rng);
       }
-    } else {
+    } else if (holdAnchor === null || Math.abs(enemy.x - holdAnchor) <= 115) {
       u.state = 'moving';
       moveUnitTowardX(u, enemy.x, speed, dt);
       maintainFlyingAltitude(u, dt, false);
+    } else {
+      u.state = 'idle';
+      u.vx = 0;
     }
     return;
   }
@@ -247,28 +326,70 @@ function updateHealthyPonyAI(
     return;
   }
 
-  // Aggressive desert scorpion self-defense
-  for (const f of state.fauna) {
-    if (f.kind === 'amber_scorpion' && f.state === 'attacking' && Math.abs(f.x - u.x) <= spec.attackRange + 16) {
-      u.state = 'fighting';
-      u.facing = f.x >= u.x ? 1 : -1;
-      u.vx = 0;
-      if (u.attackTimer <= 0) {
-        u.attackTimer = spec.attackCooldown;
-        damageFauna(state, f, spec.attackDamage, 'healthy', rng);
+  // PURIFIER VEIN CLEANSING: Purify Corrupted Desert Veins back into Amber Veins when safe!
+  if (u.kind === 'purifier' || u.kind === 'hero_crown') {
+    for (const v of state.veins) {
+      if (v.corrupted && Math.abs(v.x - u.x) <= 130) {
+        u.state = 'purging';
+        u.vx = 0;
+        u.facing = v.x >= u.x ? 1 : -1;
+        v.corruptProgress = Math.max(0, v.corruptProgress - 18 * dt);
+        addMyceliumAt(state, v.x, -0.07 * dt, 55);
+        if (rng.chance(0.25)) {
+          spawnCombatVfx(state, {
+            kind: 'heal_beam',
+            x: u.x + u.facing * 8,
+            y: 18,
+            z: u.z,
+            x2: v.x,
+            y2: 10,
+            facing: u.facing,
+            life: 0.16,
+            maxLife: 0.16,
+            color: PAL.tallowPale,
+          });
+        }
+        if (v.corruptProgress <= 0) {
+          v.corrupted = false;
+          spawnFloatingText(state, v.x, 28, 'VETA PURIFICADA', PAL.amberGlint, 1.4);
+          emitSound(state, 'beam_purge', v.x, 0.75);
+        }
+        return;
       }
-      return;
     }
   }
 
-  // NO IMMEDIATE TARGET -> Follow player orderX, advance toward Infected Base, or hold!
+  // Proactively clear aggressive Desert Scorpions near veins (grants +15 Amber bounty!)
+  if (!spec.canMine && u.kind !== 'medic') {
+    for (const f of state.fauna) {
+      if (f.hp <= 0 || f.kind !== 'amber_scorpion') continue;
+      const d = Math.abs(f.x - u.x);
+      if (d <= Math.max(spec.attackRange, 110)) {
+        u.facing = f.x >= u.x ? 1 : -1;
+        if (d <= spec.attackRange + 12) {
+          u.state = 'fighting';
+          u.vx = 0;
+          if (u.attackTimer <= 0) {
+            u.attackTimer = spec.attackCooldown;
+            damageFauna(state, f, spec.attackDamage, 'healthy', rng);
+            emitSound(state, spec.attackRange >= 85 ? 'crossbow' : 'melee_clang', u.x, 0.5);
+          }
+        } else {
+          u.state = 'moving';
+          moveUnitTowardX(u, f.x, speed, dt);
+        }
+        return;
+      }
+    }
+  }
+
   maintainFlyingAltitude(u, dt, false);
-  if (u.orderX !== null) {
-    u.state = 'moving';
-    moveUnitTowardX(u, u.orderX, speed, dt);
-  } else if (u.stance === 'advance') {
+  if (u.stance === 'advance') {
     u.state = 'moving';
     moveUnitTowardX(u, INFECTED_BASE_X - 42, speed, dt);
+  } else if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 16) {
+    u.state = 'moving';
+    moveUnitTowardX(u, holdAnchor, speed * 0.85, dt);
   } else {
     u.state = 'idle';
     u.vx = 0;
@@ -283,7 +404,6 @@ function runMedicSupportAI(
   dt: number,
   rng: SeededRng,
 ): boolean {
-  const isCrown = u.kind === 'hero_crown';
   let urgentPatient: CombatUnit | null = null;
   let bestScore = 0;
 
@@ -295,7 +415,7 @@ function runMedicSupportAI(
     if (dist > 340) continue;
     let score = 0;
     if (ally.viralLoad >= 15) {
-      score += 80 + ally.viralLoad * 1.8; // High priority on preventing mutations!
+      score += 80 + ally.viralLoad * 1.8;
     }
     const missingHpPct = 1 - ally.hp / ally.maxHp;
     if (missingHpPct > 0.08) {
@@ -311,20 +431,30 @@ function runMedicSupportAI(
   if (urgentPatient) {
     const dist = Math.abs(urgentPatient.x - u.x);
     u.facing = urgentPatient.x >= u.x ? 1 : -1;
-    if (dist <= 78) {
+    if (dist <= 82) {
       u.vx = 0;
       const purging = urgentPatient.viralLoad > 0;
       u.state = purging ? 'purging' : 'healing';
       if (u.attackTimer <= 0) {
         u.attackTimer = 0.85;
-        const healAmt = isCrown ? 28 : 16;
-        const purgeAmt = isCrown ? 36 : 24;
-        urgentPatient.hp = Math.min(urgentPatient.maxHp, urgentPatient.hp + healAmt);
+        urgentPatient.hp = Math.min(urgentPatient.maxHp, urgentPatient.hp + 17);
         if (purging) {
-          urgentPatient.viralLoad = Math.max(0, urgentPatient.viralLoad - purgeAmt);
+          urgentPatient.viralLoad = Math.max(0, urgentPatient.viralLoad - 25);
         }
         urgentPatient.morale = Math.min(100, urgentPatient.morale + 5);
         emitSound(state, 'heal_chime', u.x, 0.45);
+        spawnCombatVfx(state, {
+          kind: 'heal_beam',
+          x: u.x + u.facing * 8,
+          y: 16,
+          z: u.z,
+          x2: urgentPatient.x,
+          y2: urgentPatient.altitude + 14,
+          facing: u.facing,
+          life: 0.24,
+          maxLife: 0.24,
+          color: purging ? PAL.tallowPale : PAL.parchment,
+        });
         for (let k = 0; k < 5; k++) {
           spawnParticle(state, {
             x: urgentPatient.x + rng.range(-8, 8),
@@ -342,27 +472,32 @@ function runMedicSupportAI(
         }
       }
       return true;
-    } else if (!isCrown || urgentPatient.viralLoad >= 45) {
+    } else {
       u.state = 'moving';
       moveUnitTowardX(u, urgentPatient.x, speed, dt);
       return true;
     }
   }
 
-  // Incinerate nearby unburned corpses so they cannot reanimate!
-  if (u.kind === 'medic') {
+  // Safely incinerate nearby unburned corpses ONLY when no enemy is right next to the Medic!
+  const enemyVeryClose = state.units.some(
+    (e) => e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - u.x) < 95,
+  );
+  if (!enemyVeryClose) {
     for (const c of state.corpses) {
       if (!c.incinerated && Math.abs(c.x - u.x) < 120) {
-        if (Math.abs(c.x - u.x) > 36) {
+        if (Math.abs(c.x - u.x) > 42) {
           u.state = 'moving';
           moveUnitTowardX(u, c.x, speed, dt);
-        } else {
+        } else if (u.attackTimer <= 0) {
           u.state = 'purging';
           u.vx = 0;
+          u.attackTimer = 0.7;
           u.facing = c.x >= u.x ? 1 : -1;
           c.incinerated = true;
-          c.burnedTimer = 2.2;
+          c.burnedTimer = 2.4;
           state.stats.corpsesIncinerated += 1;
+          emitSound(state, 'incinerate', c.x, 0.55);
           spawnFloatingText(state, c.x, 16, 'INCINERADO', PAL.tallowBright, 0.9);
         }
         return true;
@@ -380,16 +515,23 @@ function runSapperEconomyAI(
   dt: number,
   rng: SeededRng,
 ): boolean {
-  // Flee briefly if an infected is dangerously close
+  // Flee immediately from close Infected OR aggressive Desert Scorpions!
   for (const e of state.units) {
-    if (e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - u.x) < 64 && u.hp < u.maxHp * 0.65) {
+    if (e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - u.x) < 95) {
+      u.state = 'kiting';
+      moveUnitTowardX(u, HEALTHY_BASE_X, speed * 1.12, dt);
+      return true;
+    }
+  }
+  for (const f of state.fauna) {
+    if (f.hp > 0 && f.kind === 'amber_scorpion' && f.state === 'attacking' && Math.abs(f.x - u.x) < 76) {
       u.state = 'kiting';
       moveUnitTowardX(u, HEALTHY_BASE_X, speed * 1.1, dt);
       return true;
     }
   }
 
-  // Priority: Repair nearby damaged Healthy tower!
+  // Repair nearby damaged Healthy tower
   for (const node of state.buildNodes) {
     if (
       node.tower &&
@@ -413,8 +555,10 @@ function runSapperEconomyAI(
     }
   }
 
-  // Returning carried Amber ore to Bastion or nearest forward Medbay
-  if (u.carryOre >= u.carryMax) {
+  const anyActiveVein = state.veins.some((v) => !v.corrupted && v.amberRemaining > 0);
+
+  // Deliver full load OR deliver partial load if no veins remain!
+  if (u.carryOre >= u.carryMax || (!anyActiveVein && u.carryOre >= 1)) {
     const dropX = findNearestHealthyDropoffX(state, u.x);
     if (Math.abs(u.x - dropX) > 26) {
       u.state = 'returning_ore';
@@ -429,7 +573,6 @@ function runSapperEconomyAI(
     return true;
   }
 
-  // Find closest active uncorrupted Desert Mineral Vein
   let targetVein: MineralVein | null = null;
   if (u.targetVeinId !== null) {
     const v = state.veins.find((x) => x.id === u.targetVeinId);
@@ -469,12 +612,12 @@ function runSapperEconomyAI(
             y: 12,
             z: targetVein.z,
             vx: rng.range(-30, 30),
-            vy: rng.range(18, 48),
+            vy: rng.range(24, 54),
             size: 2,
             color: rng.pick([PAL.amberGlint, PAL.amberLight]),
             life: 0.35,
             maxLife: 0.35,
-            gravity: 160,
+            gravity: 170,
             kind: 'spark',
           });
         }
@@ -495,26 +638,46 @@ function updateInfectedPonyAI(
   const spec = UNIT_SPECS[u.kind];
   const speed = getEffectiveSpeed(state, u);
 
-  // Check if any enemy, active beacon, night raid, or explicit player order awakens this infected!
-  const activeBeacon = state.beacons.length > 0 ? state.beacons[state.beacons.length - 1]! : null;
-  const target = acquireBestEnemyTarget(state, u, spec.sightRange * (state.isNight ? 1.25 : 1.0));
+  // Explicit player move order works cleanly for Infected too!
+  if (u.orderX !== null && u.orderTargetId === null) {
+    if (Math.abs(u.orderX - u.x) <= 14) {
+      u.orderX = null;
+      u.vx = 0;
+    } else {
+      u.state = 'moving';
+      u.alerted = true;
+      moveUnitTowardX(u, u.orderX, speed, dt);
+      maintainFlyingAltitude(u, dt, false);
+      return;
+    }
+  }
 
-  if (target.unit || target.tower || target.base || u.orderX !== null || activeBeacon || u.frenzyTimer > 0) {
+  // Local Pheromone Beacon check (strictly within 560px radius, not map-wide!)
+  const rawBeacon = state.beacons.length > 0 ? state.beacons[state.beacons.length - 1]! : null;
+  const localBeacon = rawBeacon && Math.abs(rawBeacon.x - u.x) <= 560 ? rawBeacon : null;
+
+  const nightSightMult = state.isNight && !isLitAt(state, u.x) ? 1.25 : 1.0;
+  const target = acquireBestEnemyTarget(state, u, spec.sightRange * nightSightMult);
+
+  if (target.unit || target.tower || target.base || localBeacon || u.frenzyTimer > 0) {
     if (!u.alerted) {
       u.alerted = true;
       u.speechGlyph = '!';
       u.speechTimer = 0.85;
-      // Snapping out of harmless mode alerts immediate neighbors!
       alertNearbyInfected(state, u.x, 150);
     }
   }
 
-  // =========================================================================
-  // SIGNATURE BEHAVIOR: "SEEMINGLY HARMLESS" INSTINCTIVE NEST ROUTINES!
-  // In their own biome when unalerted & calm, infected act bizarrely harmless:
-  // bonking heads against stone ruin walls, clowning/spinning, poking bones!
-  // =========================================================================
-  if (!u.alerted && u.x >= BIOME_DESIERTO_END - 40 && !spec.isFlying) {
+  // "SEEMINGLY HARMLESS" INSTINCTIVE NEST ROUTINES (wall-bonking, clowning, bone-poking!)
+  if (!u.alerted && u.x >= BIOME_DESIERTO_END - 40) {
+    if (spec.isFlying) {
+      // Unalerted Winged Stalker lazily circles above the Nest ruins until wave/alert!
+      u.state = 'stumble_wander';
+      maintainFlyingAltitude(u, dt, false);
+      const patrolX = 2940 + Math.sin(u.animTime * 0.45 + u.animPhase) * 240;
+      moveUnitTowardX(u, patrolX, speed * 0.42, dt);
+      return;
+    }
     runSeeminglyHarmlessNestAI(state, u, speed, dt, rng);
     return;
   }
@@ -525,7 +688,7 @@ function updateInfectedPonyAI(
     if (handled) return;
   }
 
-  // WOUNDED INFECTED FEED ON FRESH CORPSES (heals HP + harvests Biomass!)
+  // WOUNDED INFECTED FEED ON FRESH CORPSES
   if (!spec.isFlying && u.hp < u.maxHp * 0.72 && !target.unit) {
     for (const c of state.corpses) {
       if (!c.incinerated && c.biomassRemaining > 2 && Math.abs(c.x - u.x) < 110) {
@@ -546,12 +709,12 @@ function updateInfectedPonyAI(
               y: 5,
               z: c.z,
               vx: rng.range(-18, 18),
-              vy: rng.range(12, 34),
+              vy: rng.range(18, 38),
               size: 2,
               color: PAL.bloodFresh,
               life: 0.4,
               maxLife: 0.4,
-              gravity: 180,
+              gravity: 190,
               kind: 'blood',
             });
           }
@@ -561,7 +724,7 @@ function updateInfectedPonyAI(
     }
   }
 
-  // HUNT DESERT FAUNA FOR BIOMASS if passing through Desert with no Healthy enemies right next to us!
+  // HUNT DESERT FAUNA FOR BIOMASS
   if (!target.unit && u.x > 1140 && u.x < 2480) {
     for (const f of state.fauna) {
       if (f.hp <= 0) continue;
@@ -586,7 +749,7 @@ function updateInfectedPonyAI(
     }
   }
 
-  // MAUL FLEEING SANCTUARY CIVILIANS if Infected breach the Refugio!
+  // MAUL FLEEING SANCTUARY CIVILIANS if Infected breach the Refugio
   if (u.x < 1180) {
     let preyCiv = null;
     let bestD = 180;
@@ -617,7 +780,7 @@ function updateInfectedPonyAI(
     }
   }
 
-  // HOWLER SUPPORT: scream to shatter Healthy morale & grant Frenzy to nearby Infected!
+  // HOWLER SUPPORT: scream shockwave shatters Healthy morale & buffs nearby Infected into Frenzy!
   if (u.kind === 'howler' && target.unit && Math.abs(target.unit.x - u.x) <= spec.attackRange) {
     u.state = 'fighting';
     u.vx = 0;
@@ -625,7 +788,18 @@ function updateInfectedPonyAI(
     if (u.attackTimer <= 0) {
       u.attackTimer = spec.attackCooldown;
       emitSound(state, 'hysteria_shriek', u.x, 0.65);
-      applyMoraleDeltaNear(state, u.x, 195, 'healthy', -14);
+      spawnCombatVfx(state, {
+        kind: 'howl_ring',
+        x: u.x,
+        y: 18,
+        z: u.z,
+        facing: u.facing,
+        life: 0.38,
+        maxLife: 0.38,
+        color: PAL.bloodBright,
+        radius: 105,
+      });
+      applyMoraleDeltaNear(state, u.x, 195, 'healthy', -13);
       for (const ally of state.units) {
         if (ally.faction === 'infected' && ally.hp > 0 && Math.abs(ally.x - u.x) < 155) {
           ally.frenzyTimer = Math.max(ally.frenzyTimer, 3.2);
@@ -675,23 +849,11 @@ function updateInfectedPonyAI(
     return;
   }
 
-  // FOLLOW PLAYER ORDER / PHEROMONE BEACON / ADVANCE / REVERT TO NEST IDLING
   maintainFlyingAltitude(u, dt, false);
-  if (u.orderX !== null) {
-    if (Math.abs(u.orderX - u.x) <= 14) {
-      u.orderX = null;
-      u.vx = 0;
-    } else {
+  if (localBeacon) {
+    if (Math.abs(localBeacon.x - u.x) > 34) {
       u.state = 'moving';
-      moveUnitTowardX(u, u.orderX, speed, dt);
-      return;
-    }
-  }
-
-  if (activeBeacon) {
-    if (Math.abs(activeBeacon.x - u.x) > 34) {
-      u.state = 'moving';
-      moveUnitTowardX(u, activeBeacon.x, speed, dt);
+      moveUnitTowardX(u, localBeacon.x, speed, dt);
       return;
     }
   }
@@ -700,7 +862,6 @@ function updateInfectedPonyAI(
     u.state = 'moving';
     moveUnitTowardX(u, HEALTHY_BASE_X + 42, speed, dt);
   } else {
-    // Calm idle infected inside Nest relax back into eerie "harmless" antics during daytime!
     if (u.x > 2520 && !state.isNight && u.frenzyTimer <= 0) {
       u.alerted = false;
     }
@@ -719,7 +880,12 @@ function runSeeminglyHarmlessNestAI(
 ): void {
   u.stateTimer -= dt;
 
-  if (u.state !== 'wall_bonking' && u.state !== 'clowning' && u.state !== 'corpse_poking' && u.state !== 'stumble_wander') {
+  if (
+    u.state !== 'wall_bonking' &&
+    u.state !== 'clowning' &&
+    u.state !== 'corpse_poking' &&
+    u.state !== 'stumble_wander'
+  ) {
     pickHarmlessNestAntic(u, rng);
   }
 
@@ -733,13 +899,11 @@ function runSeeminglyHarmlessNestAI(
     } else {
       u.vx = 0;
       u.facing = 1;
-      // Periodic head-bonk straight into the ruined stone wall!
       if (u.bonkCooldown <= 0) {
-        u.bonkCooldown = rng.range(1.5, 2.8);
+        u.bonkCooldown = rng.range(1.6, 3.0);
         emitSound(state, 'wall_bonk', wallX, 0.52);
         u.speechGlyph = rng.pick(['*TOC*', '?', '...']);
         u.speechTimer = 0.85;
-        // Shake the stone wall prop & burst dust puffs!
         const prop = state.props.find((p) => p.kind === 'ruin_wall' && Math.abs(p.x - wallX) < 12);
         if (prop) prop.shakeTimer = 0.25;
         for (let k = 0; k < 5; k++) {
@@ -748,12 +912,12 @@ function runSeeminglyHarmlessNestAI(
             y: 16 + rng.range(-3, 5),
             z: u.z,
             vx: rng.range(-26, -4),
-            vy: rng.range(10, 34),
+            vy: rng.range(14, 38),
             size: 2,
             color: rng.pick([PAL.boneShadow, PAL.ashLight, PAL.slateLight]),
             life: 0.42,
             maxLife: 0.42,
-            gravity: 130,
+            gravity: 140,
             kind: 'dust',
           });
         }
@@ -763,11 +927,9 @@ function runSeeminglyHarmlessNestAI(
       }
     }
   } else if (u.state === 'clowning') {
-    // Goofy erratic twitching, hopping, flipping direction, muffled unsettling giggle
     u.vx = Math.sin(u.animTime * 5.2 + u.animPhase) * 16;
     u.x += u.vx * dt;
-    if (Math.sin(u.animTime * 3.1 + u.animPhase) > 0) u.facing = 1;
-    else u.facing = -1;
+    u.facing = Math.sin(u.animTime * 3.1 + u.animPhase) > 0 ? 1 : -1;
     if (rng.chance(0.012)) {
       emitSound(state, 'clown_giggle', u.x, 0.42);
       u.speechGlyph = rng.pick(['je...', '??', ':)']);
@@ -777,16 +939,21 @@ function runSeeminglyHarmlessNestAI(
       pickHarmlessNestAntic(u, rng);
     }
   } else if (u.state === 'corpse_poking') {
-    u.vx = 0;
-    if (rng.chance(0.01)) {
-      u.speechGlyph = '...';
-      u.speechTimer = 0.9;
+    // Actually walk over to nearby bone pile or corpse to poke it curiously!
+    const boneProp = state.props.find((p) => p.kind === 'bone_pile' && Math.abs(p.x - u.x) < 260);
+    if (boneProp && Math.abs(boneProp.x - u.x) > 16) {
+      moveUnitTowardX(u, boneProp.x, speed * 0.4, dt);
+    } else {
+      u.vx = 0;
+      if (rng.chance(0.012)) {
+        u.speechGlyph = '...';
+        u.speechTimer = 0.9;
+      }
     }
     if (u.stateTimer <= 0) {
       pickHarmlessNestAntic(u, rng);
     }
   } else {
-    // Stumble wander aimlessly around the Nest ruins
     const targetX = u.bonkWallX ?? 2980;
     if (Math.abs(u.x - targetX) > 14) {
       moveUnitTowardX(u, targetX, speed * 0.35, dt);
@@ -801,7 +968,7 @@ function runSeeminglyHarmlessNestAI(
 
 function pickHarmlessNestAntic(u: CombatUnit, rng: SeededRng): void {
   const roll = rng.next();
-  if (roll < 0.42) {
+  if (roll < 0.44) {
     u.state = 'wall_bonking';
     u.bonkWallX = rng.pick(NEST_BONK_WALL_XS);
     u.stateTimer = rng.range(6, 12);
@@ -825,7 +992,6 @@ function runSporeWeaverCorruptAI(
   dt: number,
   rng: SeededRng,
 ): boolean {
-  // Find nearest uncorrupted Mineral Vein to infect into a pulsing Spore Vent
   let bestVein: MineralVein | null = null;
   let bestD = Infinity;
   for (const v of state.veins) {
@@ -837,7 +1003,6 @@ function runSporeWeaverCorruptAI(
     }
   }
   if (!bestVein) return false;
-  // Don't stray too far if player ordered explicit hold elsewhere
   if (u.stance === 'hold' && bestD > 160) return false;
 
   if (bestD > 26) {
@@ -847,15 +1012,15 @@ function runSporeWeaverCorruptAI(
     u.state = 'corrupting_vein';
     u.vx = 0;
     u.facing = bestVein.x >= u.x ? 1 : -1;
-    bestVein.corruptProgress = Math.min(100, bestVein.corruptProgress + 16 * dt);
-    addMyceliumAt(state, bestVein.x, 0.08 * dt);
+    bestVein.corruptProgress = Math.min(100, bestVein.corruptProgress + 15 * dt);
+    addMyceliumAt(state, bestVein.x, 0.08 * dt, 55);
     if (rng.chance(0.18)) {
       spawnParticle(state, {
         x: bestVein.x + rng.range(-8, 8),
         y: 12,
         z: bestVein.z,
         vx: rng.range(-12, 12),
-        vy: rng.range(10, 30),
+        vy: rng.range(12, 32),
         size: 2,
         color: rng.pick([PAL.bileLight, PAL.sporePale, PAL.bloodMid]),
         life: 0.5,
@@ -868,7 +1033,7 @@ function runSporeWeaverCorruptAI(
       bestVein.corrupted = true;
       state.stats.veinsCorrupted += 1;
       state.infectedEco.secondary += 22;
-      addMyceliumAt(state, bestVein.x, 0.5);
+      addMyceliumAt(state, bestVein.x, 0.48, 85);
       spawnFloatingText(state, bestVein.x, 28, 'VETA CORRUPTA', PAL.bileLight, 1.4);
       emitSound(state, 'build_flesh', bestVein.x, 0.85);
     }
@@ -890,21 +1055,27 @@ function runAerialDiveAttack(
 
   if (u.diveState === 'recovering') {
     u.state = 'moving';
-    u.altitude = Math.min(AIR_CRUISE_ALT, u.altitude + 68 * dt);
-    moveUnitTowardX(u, enemy.x - u.facing * 45, speed * 0.75, dt);
+    u.altitude = Math.min(AIR_CRUISE_ALT, u.altitude + 72 * dt);
+    moveUnitTowardX(u, enemy.x - u.facing * 45, speed * 0.78, dt);
     if (u.altitude >= AIR_CRUISE_ALT - 6) {
       u.diveState = 'cruising';
     }
     return;
   }
 
-  if (dist < 110 && u.attackTimer <= 0.35) {
+  if (dist < 115 && u.attackTimer <= 0.35) {
     u.diveState = 'diving';
     u.state = 'diving';
-    moveUnitTowardX(u, enemy.x, speed * 1.25, dt);
-    u.altitude = Math.max(12, u.altitude - 96 * dt);
-    if (dist <= spec.attackRange + 6 && u.altitude <= 24 && u.attackTimer <= 0) {
-      performUnitAttack(state, u, enemy, rng);
+    if (dist > 6) {
+      moveUnitTowardX(u, enemy.x, speed * 1.25, dt);
+    } else {
+      u.vx = 0;
+    }
+    u.altitude = Math.max(12, u.altitude - 105 * dt);
+    if (dist <= spec.attackRange + 8 && u.altitude <= 26 && u.attackTimer <= 0) {
+      // Active Class Trait: Pegasus dive-bomb bonus (+40%) vs Infected backline supports!
+      const isBacklineTarget = enemy.kind === 'spore_weaver' || enemy.kind === 'howler';
+      performUnitAttack(state, u, enemy, rng, isBacklineTarget ? 1.4 : 1.0);
       u.diveState = 'recovering';
     }
   } else {
@@ -919,18 +1090,32 @@ function performUnitAttack(
   attacker: CombatUnit,
   target: CombatUnit,
   rng: SeededRng,
+  damageMult = 1.0,
 ): void {
   const spec = UNIT_SPECS[attacker.kind];
-  attacker.attackTimer = spec.attackCooldown * (attacker.frenzyTimer > 0 ? 0.78 : 1.0);
 
-  // Ranged attacks spawn visible pixel projectiles!
+  // Active Trait: Errático Pack Frenzy (+10% attack speed per 2 nearby Erráticos, max +30%)
+  let packMult = 1.0;
+  if (attacker.kind === 'erratic') {
+    let pack = 0;
+    for (const ally of state.units) {
+      if (ally.id !== attacker.id && ally.kind === 'erratic' && ally.hp > 0 && Math.abs(ally.x - attacker.x) < 75) {
+        pack += 1;
+      }
+    }
+    packMult = Math.max(0.7, 1 - Math.floor(pack / 2) * 0.1);
+  }
+
+  attacker.attackTimer = spec.attackCooldown * packMult * (attacker.frenzyTimer > 0 ? 0.78 : 1.0);
+
   if (spec.attackRange >= 85) {
     const dx = target.x - attacker.x;
     const dy = target.altitude + 12 - (attacker.altitude + 14);
     const dist = Math.max(1, Math.hypot(dx, dy));
     const isBeam = attacker.kind === 'purifier' || attacker.kind === 'hero_crown';
     const isBile = attacker.faction === 'infected';
-    const projSpeed = isBeam ? 360 : isBile ? 210 : 295;
+    const isCrossbow = attacker.kind === 'crossbow';
+    const projSpeed = isBeam ? 360 : isBile ? 215 : 300;
 
     spawnProjectile(state, {
       faction: attacker.faction,
@@ -939,12 +1124,12 @@ function performUnitAttack(
       y: attacker.altitude + 14,
       z: attacker.z,
       vx: (dx / dist) * projSpeed,
-      vy: (dy / dist) * projSpeed + (isBile ? 32 : 8),
-      gravity: isBeam ? 0 : isBile ? 95 : 22,
+      vy: (dy / dist) * projSpeed + (isBile ? 24 : 6),
+      gravity: isBeam ? 0 : isBile ? 80 : 18,
       targetX: target.x,
       targetY: target.altitude + 12,
       targetId: target.id,
-      damage: spec.attackDamage,
+      damage: spec.attackDamage * damageMult,
       armorPen: spec.armorPen,
       viralInflict: spec.viralInflict,
       splashRadius: attacker.kind === 'apex_moth' ? 32 : 0,
@@ -952,6 +1137,8 @@ function performUnitAttack(
       life: 1.8,
       maxLife: 1.8,
       color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
+      cauterize: isBeam,
+      slowDuration: isCrossbow ? 1.3 : 0,
     });
 
     emitSound(
@@ -961,18 +1148,42 @@ function performUnitAttack(
       isBeam ? 0.65 : 0.55,
     );
   } else {
-    // Visceral melee impact!
-    const nightBonus = attacker.faction === 'infected' && state.isNight ? 1.18 : 1.0;
+    // Mechanical Light vs Darkness: Night damage bonus ONLY in darkness!
+    const nightDarkBonus =
+      attacker.faction === 'infected' && state.isNight && !isLitAt(state, attacker.x) ? 1.18 : 1.0;
+    const ripperShadowPen =
+      attacker.kind === 'ripper' && state.isNight && !isLitAt(state, attacker.x) ? 6 : 0;
+
     damageUnit(
       state,
       target,
-      spec.attackDamage * nightBonus,
-      spec.armorPen,
+      spec.attackDamage * damageMult * nightDarkBonus,
+      spec.armorPen + ripperShadowPen,
       spec.viralInflict,
       attacker.faction,
       rng,
       attacker,
     );
+
+    // Emit crisp pixel Combat VFX (slash arc, blood claw X, or fang bite flash!)
+    const vfxKind =
+      attacker.faction === 'healthy'
+        ? 'slash'
+        : attacker.kind === 'ripper' || attacker.kind === 'apex_chimera'
+          ? 'claw'
+          : 'bite';
+    spawnCombatVfx(state, {
+      kind: vfxKind,
+      x: target.x,
+      y: target.altitude + 13,
+      z: target.z,
+      facing: attacker.facing,
+      life: 0.2,
+      maxLife: 0.2,
+      color: vfxKind === 'slash' ? PAL.parchment : PAL.bloodBright,
+      radius: spec.isHero ? 16 : 11,
+    });
+
     emitSound(
       state,
       attacker.faction === 'infected' ? 'bite' : 'melee_clang',
@@ -996,34 +1207,54 @@ function engageEnemyTower(
   if (dist <= spec.attackRange + 16) {
     u.state = 'fighting';
     u.vx = 0;
+    if (spec.isFlying && spec.attackRange < 60) {
+      u.altitude = Math.max(22, u.altitude - 65 * dt);
+    }
     if (u.attackTimer <= 0) {
       u.attackTimer = spec.attackCooldown;
       if (spec.attackRange >= 85) {
         const isBeam = u.kind === 'purifier' || u.kind === 'hero_crown';
         const isBile = u.faction === 'infected';
+        // Aim properly downward from flying units (fixes apex_moth overshooting towers!)
+        const startY = u.altitude + 14;
+        const dx = tower.x - u.x;
+        const dy = 24 - startY;
+        const dLen = Math.max(1, Math.hypot(dx, dy));
+        const spd = isBeam ? 340 : 240;
         spawnProjectile(state, {
           faction: u.faction,
           kind: isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
           x: u.x + u.facing * 10,
-          y: u.altitude + 14,
+          y: startY,
           z: u.z,
-          vx: u.facing * (isBeam ? 340 : 240),
-          vy: 28,
-          gravity: isBeam ? 0 : 75,
+          vx: (dx / dLen) * spd,
+          vy: (dy / dLen) * spd + (isBile && startY < 30 ? 22 : 0),
+          gravity: isBeam ? 0 : 65,
           targetX: tower.x,
-          targetY: 22,
+          targetY: 24,
           targetId: null,
           damage: spec.attackDamage,
           armorPen: spec.armorPen,
           viralInflict: 0,
           splashRadius: 0,
           canHitAir: false,
-          life: 1.5,
-          maxLife: 1.5,
+          life: 1.6,
+          maxLife: 1.6,
           color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
         });
       } else {
         damageTower(state, tower, spec.attackDamage, spec.armorPen, rng);
+        spawnCombatVfx(state, {
+          kind: u.faction === 'healthy' ? 'slash' : 'claw',
+          x: tower.x - u.facing * 8,
+          y: 18,
+          z: u.z,
+          facing: u.facing,
+          life: 0.18,
+          maxLife: 0.18,
+          color: u.faction === 'healthy' ? PAL.parchment : PAL.bloodBright,
+          radius: 12,
+        });
         emitSound(state, u.faction === 'infected' ? 'flesh_tear' : 'melee_clang', tower.x, 0.5);
       }
     }
@@ -1048,10 +1279,56 @@ function engageEnemyBase(
   if (dist <= spec.attackRange + 36) {
     u.state = 'fighting';
     u.vx = 0;
+    if (spec.isFlying && spec.attackRange < 60) {
+      u.altitude = Math.max(28, u.altitude - 65 * dt);
+    }
     if (u.attackTimer <= 0) {
       u.attackTimer = spec.attackCooldown;
-      damageBase(state, enemyBase, spec.attackDamage, rng);
-      emitSound(state, u.faction === 'infected' ? 'flesh_tear' : 'melee_clang', enemyBase.x, 0.65);
+      if (spec.attackRange >= 85) {
+        const isBeam = u.kind === 'purifier' || u.kind === 'hero_crown';
+        const isBile = u.faction === 'infected';
+        const startY = u.altitude + 14;
+        const dx = enemyBase.x - u.x;
+        const dy = 36 - startY;
+        const dLen = Math.max(1, Math.hypot(dx, dy));
+        const spd = isBeam ? 350 : 250;
+        spawnProjectile(state, {
+          faction: u.faction,
+          kind: isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
+          x: u.x + u.facing * 10,
+          y: startY,
+          z: u.z,
+          vx: (dx / dLen) * spd,
+          vy: (dy / dLen) * spd,
+          gravity: isBeam ? 0 : 45,
+          targetX: enemyBase.x,
+          targetY: 36,
+          targetId: null,
+          damage: spec.attackDamage,
+          armorPen: spec.armorPen,
+          viralInflict: 0,
+          splashRadius: 0,
+          canHitAir: false,
+          life: 1.6,
+          maxLife: 1.6,
+          color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
+        });
+        emitSound(state, isBeam ? 'beam_purge' : isBile ? 'pustule_burst' : 'crossbow', u.x, 0.55);
+      } else {
+        damageBase(state, enemyBase, spec.attackDamage, rng);
+        spawnCombatVfx(state, {
+          kind: u.faction === 'healthy' ? 'slash' : 'claw',
+          x: enemyBase.x - u.facing * 24,
+          y: 26,
+          z: u.z,
+          facing: u.facing,
+          life: 0.2,
+          maxLife: 0.2,
+          color: u.faction === 'healthy' ? PAL.parchment : PAL.bloodBright,
+          radius: 14,
+        });
+        emitSound(state, u.faction === 'infected' ? 'flesh_tear' : 'melee_clang', enemyBase.x, 0.65);
+      }
     }
   } else {
     u.state = 'moving';
@@ -1068,7 +1345,6 @@ function acquireBestEnemyTarget(
   const spec = UNIT_SPECS[u.kind];
   const enemyFaction = u.faction === 'healthy' ? 'infected' : 'healthy';
 
-  // Explicit player target unit priority
   if (u.orderTargetId !== null) {
     const forced = state.units.find(
       (x) => x.id === u.orderTargetId && x.hp > 0 && x.faction === enemyFaction,
@@ -1077,6 +1353,25 @@ function acquireBestEnemyTarget(
       return { unit: forced, tower: null, base: false };
     }
     u.orderTargetId = null;
+  }
+
+  // First check blocking enemy WALLS (`isWall`) directly in front of ground melee units!
+  let blockingWall: TowerStructure | null = null;
+  let blockingWallDist = sight + 24;
+  let bestTower: TowerStructure | null = null;
+  let bestTowerDist = sight + 24;
+
+  for (const node of state.buildNodes) {
+    if (!node.tower || node.tower.faction !== enemyFaction) continue;
+    const d = Math.abs(node.x - u.x);
+    if (d < bestTowerDist) {
+      bestTowerDist = d;
+      bestTower = node.tower;
+    }
+    if (TOWER_SPECS[node.tower.kind].isWall && d < blockingWallDist) {
+      blockingWallDist = d;
+      blockingWall = node.tower;
+    }
   }
 
   let bestUnit: CombatUnit | null = null;
@@ -1088,14 +1383,19 @@ function acquireBestEnemyTarget(
     const dist = Math.abs(e.x - u.x);
     if (dist > sight) continue;
 
+    // Ground melee cannot reach a unit standing behind an intact enemy Wall!
+    if (blockingWall && !spec.isFlying && spec.attackRange < 55) {
+      const wallBetween =
+        (u.faction === 'healthy' && blockingWall.x > u.x && e.x > blockingWall.x) ||
+        (u.faction === 'infected' && blockingWall.x < u.x && e.x < blockingWall.x);
+      if (wallBetween) continue;
+    }
+
     let score = 260 - dist;
-    // Flyers strongly prioritize enemy flyers for dogfights
     if (spec.isFlying && UNIT_SPECS[e.kind].isFlying) score += 95;
-    // Winged Stalkers prioritize enemy Medics & Crossbowmen!
     if (u.kind === 'winged_stalker' && (e.kind === 'medic' || e.kind === 'crossbow')) score += 80;
-    // Bloaters prioritize Guards & clusters
+    if (u.kind === 'pegasus_lancer' && (e.kind === 'spore_weaver' || e.kind === 'howler')) score += 75;
     if (u.kind === 'bloater' && e.kind === 'guard') score += 45;
-    // Healthy ranged prioritize Bloaters & Howlers before they get close!
     if (u.faction === 'healthy' && spec.attackRange >= 120 && (e.kind === 'bloater' || e.kind === 'howler')) {
       score += 55;
     }
@@ -1106,29 +1406,12 @@ function acquireBestEnemyTarget(
     }
   }
 
-  // Check enemy blocking barricades / towers
-  let bestTower: TowerStructure | null = null;
-  let bestTowerDist = sight + 24;
-  for (const node of state.buildNodes) {
-    if (!node.tower || node.tower.faction !== enemyFaction) continue;
-    const d = Math.abs(node.x - u.x);
-    if (d < bestTowerDist) {
-      bestTowerDist = d;
-      bestTower = node.tower;
-    }
+  if (blockingWall && !spec.isFlying && blockingWallDist < 48 && !bestUnit) {
+    return { unit: null, tower: blockingWall, base: false };
   }
-
-  // Ground units cannot simply walk straight past an enemy wall barricade right in front of them!
-  if (bestTower && !spec.isFlying && bestTowerDist < 42) {
-    if (!bestUnit || Math.abs(bestUnit.x - u.x) > bestTowerDist + 18) {
-      return { unit: null, tower: bestTower, base: false };
-    }
-  }
-
   if (bestUnit) return { unit: bestUnit, tower: null, base: false };
   if (bestTower) return { unit: null, tower: bestTower, base: false };
 
-  // Check enemy main base
   const enemyBase = u.faction === 'healthy' ? state.infectedBase : state.healthyBase;
   if (Math.abs(enemyBase.x - u.x) <= sight + 55) {
     return { unit: null, tower: null, base: true };

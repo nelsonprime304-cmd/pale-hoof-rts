@@ -1,5 +1,6 @@
-import { DIFFICULTY_MODS, UNIT_SPECS } from '../core/constants';
+import { BIOME_REFUGIO_END, DIFFICULTY_MODS, UNIT_SPECS } from '../core/constants';
 import { SeededRng } from '../core/rng';
+import { emitSound, pushChronicle, pushThreatAlert } from '../core/state';
 import type { HealthyTowerKind, InfectedTowerKind, WorldState } from '../core/types';
 import {
   canConstructTower,
@@ -13,34 +14,91 @@ import {
 import { executeQuarantineSacrifice } from './contagion';
 
 /**
- * Full Strategic RTS AI Commanders for BOTH Healthy and Infected factions.
- * Enables Player vs AI (either faction) AND lively AI vs AI Spectator matches!
+ * Full Strategic RTS AI Commanders for BOTH Healthy and Infected factions,
+ * plus an authentic Wave Director so battles have dramatic buildup, breathing room,
+ * Desert clashes, and intense Night surges (no nonstop second-1 spam!).
  */
 export function updateCommanderAI(state: WorldState, dt: number, rng: SeededRng): void {
   const diff = DIFFICULTY_MODS[state.difficulty];
 
-  // Small difficulty resource scaling for AI-controlled factions
+  // Fair bidirectional difficulty economy scaling (Supervivencia = 0.85x, Cuarentena = 1.05x, Pesadilla = 1.32x)
   if (state.playerFaction !== 'healthy') {
-    if (diff.aiResourceMult !== 1) {
-      state.healthyEco.primary += Math.max(0, (diff.aiResourceMult - 1) * 3.5) * dt;
-      state.healthyEco.secondary += Math.max(0, (diff.aiResourceMult - 1) * 1.4) * dt;
+    const deltaMult = diff.aiResourceMult - 1;
+    if (deltaMult !== 0) {
+      state.healthyEco.primary = Math.max(0, state.healthyEco.primary + deltaMult * 3.2 * dt);
+      state.healthyEco.secondary = Math.max(0, state.healthyEco.secondary + deltaMult * 1.1 * dt);
     }
     state.healthyAiTimer -= dt;
     if (state.healthyAiTimer <= 0) {
-      state.healthyAiTimer = diff.aiDecisionInterval * rng.range(0.8, 1.2);
+      state.healthyAiTimer = diff.aiDecisionInterval * rng.range(0.85, 1.2);
       runHealthyCommanderStep(state, rng);
     }
   }
 
   if (state.playerFaction !== 'infected') {
-    if (diff.aiResourceMult !== 1) {
-      state.infectedEco.primary += Math.max(0, (diff.aiResourceMult - 1) * 3.8) * dt;
-      state.infectedEco.secondary += Math.max(0, (diff.aiResourceMult - 1) * 1.5) * dt;
+    const deltaMult = diff.aiResourceMult - 1;
+    if (deltaMult !== 0) {
+      state.infectedEco.primary = Math.max(0, state.infectedEco.primary + deltaMult * 3.4 * dt);
+      state.infectedEco.secondary = Math.max(0, state.infectedEco.secondary + deltaMult * 1.1 * dt);
     }
+
+    // Rhythmic Infected Wave Director (telegraphs 6s before launching cohesive packs!)
+    updateInfectedWaveDirector(state, dt, rng);
+
     state.infectedAiTimer -= dt;
     if (state.infectedAiTimer <= 0) {
-      state.infectedAiTimer = diff.aiDecisionInterval * rng.range(0.75, 1.15);
+      state.infectedAiTimer = diff.aiDecisionInterval * rng.range(0.85, 1.2);
       runInfectedCommanderStep(state, rng);
+    }
+  }
+}
+
+function updateInfectedWaveDirector(state: WorldState, dt: number, rng: SeededRng): void {
+  state.ambientWaveTimer -= dt;
+
+  // 6-second warning telegraph before wave departs the Nest!
+  if (!state.waveWarned && state.ambientWaveTimer <= 6 && state.ambientWaveTimer > 0) {
+    state.waveWarned = true;
+    const readyCount = state.units.filter(
+      (u) => u.faction === 'infected' && u.hp > 0 && u.x > 2460,
+    ).length;
+    if (readyCount >= 4) {
+      pushThreatAlert(state, 2650, 'OLEADA DEL NIDO', 'warn', 5.5);
+      pushChronicle(
+        state,
+        '⚠ Los aullidos crecen en el Nido: una oleada infectada se prepara para cruzar el Desierto.',
+        'warn',
+      );
+      emitSound(state, 'phase_shift', 2650, 0.5);
+    }
+  }
+
+  if (state.ambientWaveTimer <= 0) {
+    const baseCooldown = state.isNight ? 22 : 31;
+    state.ambientWaveTimer = baseCooldown * rng.range(0.88, 1.15);
+    state.waveWarned = false;
+
+    const nestUnits = state.units.filter(
+      (u) => u.faction === 'infected' && u.hp > 0 && u.x > 2460,
+    );
+    // Always leave 3 Erráticos peacefully wall-bonking/clowning in the Nest during daytime!
+    const keepIdle = state.isNight ? 2 : 3;
+    const erratics = nestUnits.filter((u) => u.kind === 'erratic');
+    const reservedIds = new Set(erratics.slice(0, keepIdle).map((u) => u.id));
+
+    const waveSize = Math.min(
+      nestUnits.length,
+      (state.isNight ? 6 : 4) + state.outbreakPhase,
+    );
+    let dispatched = 0;
+    for (const u of nestUnits) {
+      if (dispatched >= waveSize) break;
+      if (reservedIds.has(u.id)) continue;
+      u.alerted = true;
+      u.stance = 'advance';
+      u.orderX = null;
+      u.holdAnchorX = null;
+      dispatched += 1;
     }
   }
 }
@@ -49,10 +107,10 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
   const healthyUnits = state.units.filter((u) => u.faction === 'healthy' && u.hp > 0);
   const infectedUnits = state.units.filter((u) => u.faction === 'infected' && u.hp > 0);
 
-  // 1. Emergency Quarantine Sacrifice if a unit is >86% viral inside the Sanctuary with no medic close
+  // 1. Emergency Quarantine Sacrifice if critically infected inside Sanctuary with no Medic close
   for (const u of healthyUnits) {
     if (u.viralLoad >= 86 && u.x < 1050 && !UNIT_SPECS[u.kind].isHero) {
-      const medicNear = healthyUnits.some((m) => m.kind === 'medic' && Math.abs(m.x - u.x) < 110);
+      const medicNear = healthyUnits.some((m) => m.kind === 'medic' && Math.abs(m.x - u.x) < 115);
       if (!medicNear) {
         executeQuarantineSacrifice(state, u.id, rng);
         break;
@@ -61,12 +119,11 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
   }
 
   // 2. Commander Abilities
-  const threatInRefugio = infectedUnits.some((u) => u.x < 1220);
+  const threatInRefugio = infectedUnits.some((u) => u.x < BIOME_REFUGIO_END - 20);
   if (threatInRefugio && canTriggerAbility(state, 'healthy', 'evacuation_bell').ok) {
     triggerAbility(state, 'healthy', 'evacuation_bell', 300, rng);
   }
 
-  // Incendiary purge on biggest infected cluster
   if (canTriggerAbility(state, 'healthy', 'incendiary_purge').ok) {
     const clusterX = findBestClusterX(infectedUnits, 3, 130);
     if (clusterX !== null && clusterX < 2500) {
@@ -74,7 +131,6 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
     }
   }
 
-  // Solar flare during night fighting
   if (state.isNight && canTriggerAbility(state, 'healthy', 'solar_flare').ok) {
     const frontline = healthyUnits.find((u) => u.state === 'fighting');
     if (frontline) {
@@ -86,7 +142,7 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
   const emptyHealthyNodes = state.buildNodes.filter(
     (n) => !n.tower && n.x <= 2100 && canConstructTower(state, 'healthy', n.id, 'barricade').ok,
   );
-  if (emptyHealthyNodes.length > 0 && state.healthyEco.primary >= 95 && rng.chance(0.52)) {
+  if (emptyHealthyNodes.length > 0 && state.healthyEco.primary >= 100 && rng.chance(0.45)) {
     const node = emptyHealthyNodes[0]!;
     const existingKinds = state.buildNodes
       .filter((n) => n.tower?.faction === 'healthy')
@@ -105,7 +161,7 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
     if (canConstructTower(state, 'healthy', node.id, pickKind).ok) {
       constructTower(state, 'healthy', node.id, pickKind);
     }
-  } else if (state.healthyEco.primary >= 190 && state.healthyEco.secondary >= 70) {
+  } else if (state.healthyEco.primary >= 200 && state.healthyEco.secondary >= 75) {
     const upgradeable = state.buildNodes.find(
       (n) => n.tower && n.tower.faction === 'healthy' && n.tower.level === 1,
     );
@@ -139,7 +195,7 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
     trainUnit(state, 'healthy', desired, rng);
   }
 
-  // 5. Coordinate offensive wave push when army is strong (keep 1-2 guarding Sanctuary)
+  // 5. Coordinate offensive Desert expedition when army is strong (keep 2 guarding Sanctuary)
   const combatReady = healthyUnits.filter((u) => u.kind !== 'sapper');
   if (combatReady.length >= 6) {
     for (let i = 0; i < combatReady.length; i++) {
@@ -147,6 +203,7 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
       if (u.stance === 'hold' && i >= 2) {
         u.stance = 'advance';
         u.orderX = null;
+        u.holdAnchorX = null;
       }
     }
   }
@@ -155,35 +212,42 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
 function runInfectedCommanderStep(state: WorldState, rng: SeededRng): void {
   const infectedUnits = state.units.filter((u) => u.faction === 'infected' && u.hp > 0);
   const healthyUnits = state.units.filter((u) => u.faction === 'healthy' && u.hp > 0);
+  const activeFrontline = infectedUnits.filter((u) => u.alerted && u.x < 2520);
 
-  // 1. Commander Abilities (especially aggressive during Night!)
+  // 1. Commander Abilities (only when real frontline clashes exist & off opening cooldown!)
   if (
-    (state.isNight || infectedUnits.length >= 8) &&
+    activeFrontline.length >= 4 &&
+    (state.isNight || activeFrontline.some((u) => u.state === 'fighting')) &&
     canTriggerAbility(state, 'infected', 'hysteria_shriek').ok
   ) {
-    triggerAbility(state, 'infected', 'hysteria_shriek', 2400, rng);
+    triggerAbility(state, 'infected', 'hysteria_shriek', 2000, rng);
   }
 
   if (canTriggerAbility(state, 'infected', 'burrow_eruption').ok) {
-    const targetCluster = findBestClusterX(healthyUnits, 2, 140);
+    // Only erupt in the Neutral Desert / frontier (never telefragging Refugio!)
+    const desertHealthy = healthyUnits.filter((u) => u.x >= BIOME_REFUGIO_END - 80);
+    const targetCluster = findBestClusterX(desertHealthy, 2, 160);
     if (targetCluster !== null) {
-      triggerAbility(state, 'infected', 'burrow_eruption', Math.max(760, targetCluster - 35), rng);
+      triggerAbility(state, 'infected', 'burrow_eruption', Math.max(1240, targetCluster), rng);
+    } else if (activeFrontline.length >= 3) {
+      triggerAbility(state, 'infected', 'burrow_eruption', 1480, rng);
     }
   }
 
   if (canTriggerAbility(state, 'infected', 'miasma_cloud').ok) {
-    const targetCluster = findBestClusterX(healthyUnits, 3, 140);
+    const fightingHealthy = healthyUnits.filter((u) => u.x >= 1060);
+    const targetCluster = findBestClusterX(fightingHealthy, 3, 150);
     if (targetCluster !== null) {
       triggerAbility(state, 'infected', 'miasma_cloud', targetCluster, rng);
     }
   }
 
-  // 2. Grow Organic Structures across Nest & Desert nodes
+  // 2. Grow Organic Structures across Nest & contested Desert nodes
   const emptyInfNodes = state.buildNodes
     .filter((n) => !n.tower && n.x >= 1500 && canConstructTower(state, 'infected', n.id, 'bone_wall').ok)
-    .reverse(); // Expand westward from Nest into Desert!
+    .reverse();
 
-  if (emptyInfNodes.length > 0 && state.infectedEco.primary >= 95 && rng.chance(0.5)) {
+  if (emptyInfNodes.length > 0 && state.infectedEco.primary >= 100 && rng.chance(0.45)) {
     const node = emptyInfNodes[0]!;
     const existingKinds = state.buildNodes
       .filter((n) => n.tower?.faction === 'infected')
@@ -202,7 +266,7 @@ function runInfectedCommanderStep(state: WorldState, rng: SeededRng): void {
     if (canConstructTower(state, 'infected', node.id, pickKind).ok) {
       constructTower(state, 'infected', node.id, pickKind);
     }
-  } else if (state.infectedEco.primary >= 180 && state.infectedEco.secondary >= 70) {
+  } else if (state.infectedEco.primary >= 190 && state.infectedEco.secondary >= 75) {
     const upgradeable = state.buildNodes.find(
       (n) => n.tower && n.tower.faction === 'infected' && n.tower.level === 1,
     );
@@ -220,7 +284,7 @@ function runInfectedCommanderStep(state: WorldState, rng: SeededRng): void {
     desired = 'apex_chimera';
   } else if (state.outbreakPhase >= 2 && canTrainUnit(state, 'infected', 'apex_moth').ok) {
     desired = 'apex_moth';
-  } else if (count('erratic') < 4) {
+  } else if (count('erratic') < 5) {
     desired = 'erratic';
   } else if (count('bloater') < 2 && canTrainUnit(state, 'infected', 'bloater').ok) {
     desired = 'bloater';
@@ -236,15 +300,12 @@ function runInfectedCommanderStep(state: WorldState, rng: SeededRng): void {
     trainUnit(state, 'infected', desired, rng);
   }
 
-  // 4. Launch coordinated raids while leaving 2-3 idle Nest infected doing wall-bonking/clowning!
-  const idleNest = infectedUnits.filter((u) => !u.alerted && u.x > 2550);
-  const raidThreshold = state.isNight ? 3 : 6;
-  if (idleNest.length > raidThreshold) {
-    const toSend = idleNest.slice(0, idleNest.length - 3);
-    for (const u of toSend) {
-      u.alerted = true;
-      u.stance = 'advance';
-      u.orderX = null;
+  // Send 1 Spore Weaver calmly toward eastern Desert veins once opening grace passes (t >= 18s)
+  if (state.time >= 18 && uncorruptedVeins) {
+    const idleWeaver = infectedUnits.find((u) => u.kind === 'spore_weaver' && !u.alerted);
+    if (idleWeaver) {
+      idleWeaver.alerted = true;
+      idleWeaver.stance = 'advance';
     }
   }
 }

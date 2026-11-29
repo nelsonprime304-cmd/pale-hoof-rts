@@ -5,10 +5,19 @@ import {
 } from '../core/constants';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
-import { emitSound, pushChronicle } from '../core/state';
+import { emitSound, pushChronicle, spawnUnit } from '../core/state';
 import type { AbilityId, WorldState } from '../core/types';
 import { updateCivilians, updateFauna } from './backgroundAI';
-import { addMyceliumAt, damageUnit, spawnParticle, updateProjectiles } from './combat';
+import {
+  addMyceliumAt,
+  damageUnit,
+  getViralResistance,
+  spawnDecal,
+  spawnFloatingText,
+  spawnGoreBurst,
+  spawnParticle,
+  updateProjectiles,
+} from './combat';
 import { updateCommanderAI } from './commanderAI';
 import { updateContagionAndCorpses } from './contagion';
 import { updateTowersAndBases } from './towers';
@@ -16,13 +25,15 @@ import { updateUnits } from './unitAI';
 
 /**
  * Advances the entire deterministic 3-biome RTS world by `dt` seconds.
- * Pure simulation (zero DOM/Canvas coupling) so it can be unit-tested at 1000x speed!
  */
 export function stepSimulation(state: WorldState, dt: number, rng: SeededRng): void {
   if (state.paused || state.tacticalPause || state.winner) return;
 
   state.time += dt;
   state.tick += 1;
+  if (state.threatHornCooldown > 0) {
+    state.threatHornCooldown = Math.max(0, state.threatHornCooldown - dt);
+  }
 
   // 1. Day/Night cycle & smooth Blood-Moon darkness curve
   updateDayNightCycle(state, dt);
@@ -33,7 +44,7 @@ export function stepSimulation(state: WorldState, dt: number, rng: SeededRng): v
   // 3. Desert Weather system (Clear / Sandstorm / Spore Rain)
   updateWeather(state, dt, rng);
 
-  // 4. Ability Cooldowns & Active Zone Effects (Incendiary Fire, Miasma Cloud, Solar Ward)
+  // 4. Ability Cooldowns & Active Zone Effects (including Telegraphed Burrow Eruption!)
   updateAbilitiesAndZones(state, dt, rng);
 
   // 5. Passive & Asymmetric Vein/Mycelium Economy
@@ -49,10 +60,10 @@ export function stepSimulation(state: WorldState, dt: number, rng: SeededRng): v
   updateTowersAndBases(state, dt, rng);
   updateProjectiles(state, dt, rng);
 
-  // 8. Strategic AI Commanders (for whichever faction(s) are AI-controlled)
+  // 8. Strategic AI Commanders & Wave Director
   updateCommanderAI(state, dt, rng);
 
-  // 9. Update Props shake, Beacons, Particles & Floating Texts
+  // 9. Transient VFX, Threat Alerts, Props Shake, Beacons, Particles & Floating Texts
   updateTransientEffects(state, dt);
 }
 
@@ -65,7 +76,6 @@ function updateDayNightCycle(state: WorldState, dt: number): void {
     pushChronicle(state, `☀ Amanece el Día ${state.dayNumber} sobre el Refugio.`, 'info');
   }
 
-  // Smooth darkness curve: 0 during day (0.08..0.52), rising at dusk (0.52..0.64), full blood moon night (0.64..0.94), dawn (0.94..0.08)
   const t = state.dayTime;
   let dark = 0;
   if (t >= 0.52 && t < 0.64) {
@@ -83,7 +93,7 @@ function updateDayNightCycle(state: WorldState, dt: number): void {
   if (!prevNight && state.isNight) {
     pushChronicle(
       state,
-      '☾ Cae la Luna de Sangre. Enciendan los faros: los Infectados se vuelven más feroces.',
+      '☾ Cae la Luna de Sangre. Enciendan los faros: en la oscuridad los Infectados se vuelven más feroces.',
       'horror',
     );
     emitSound(state, 'phase_shift', 1800, 0.75);
@@ -91,16 +101,18 @@ function updateDayNightCycle(state: WorldState, dt: number): void {
 }
 
 function updateOutbreakPhase(state: WorldState): void {
+  // Count ONLY mycelium expansion ABOVE the initial 26% Nest baseline so Phase I lasts ~90-120s!
+  const extraMycelium = Math.max(0, state.myceliumPercent - 26);
   const score =
-    state.time * 0.65 +
-    (state.stats.healthyLost + state.stats.infectedSlain) * 3.8 +
+    state.time * 0.62 +
+    (state.stats.healthyLost + state.stats.infectedSlain) * 3.4 +
     state.stats.liveMutations * 12 +
-    state.myceliumPercent * 1.4;
+    extraMycelium * 1.65;
 
   let targetPhase: 1 | 2 | 3 | 4 = state.outbreakPhase;
-  if (score >= 310) targetPhase = 4;
-  else if (score >= 195) targetPhase = 3;
-  else if (score >= 85) targetPhase = 2;
+  if (score >= 340) targetPhase = 4;
+  else if (score >= 220) targetPhase = 3;
+  else if (score >= 115) targetPhase = 2;
 
   if (targetPhase > state.outbreakPhase) {
     state.outbreakPhase = targetPhase;
@@ -120,13 +132,13 @@ function updateWeather(state: WorldState, dt: number, rng: SeededRng): void {
   state.weatherTimer -= dt;
   if (state.weatherTimer <= 0) {
     const roll = rng.next();
-    if (state.weather !== 'clear' && roll < 0.62) {
+    if (state.weather !== 'clear' && roll < 0.68) {
       state.weather = 'clear';
-      state.weatherTimer = rng.range(38, 62);
+      state.weatherTimer = rng.range(42, 66);
       pushChronicle(state, 'El cielo del Desierto vuelve a despejarse entre cenizas.', 'info');
-    } else if (roll < 0.54) {
+    } else if (rng.chance(0.58)) {
       state.weather = 'sandstorm';
-      state.weatherTimer = rng.range(28, 46);
+      state.weatherTimer = rng.range(28, 44);
       pushChronicle(
         state,
         '🌪 Tormenta de Arena en el Desierto Neutral: visibilidad y alcance reducidos.',
@@ -134,10 +146,10 @@ function updateWeather(state: WorldState, dt: number, rng: SeededRng): void {
       );
     } else {
       state.weather = 'spore_rain';
-      state.weatherTimer = rng.range(26, 42);
+      state.weatherTimer = rng.range(24, 38);
       pushChronicle(
         state,
-        '☣ Lluvia de Esporas sobre el frente: aumenta la Carga Viral a cielo abierto.',
+        '☣ Lluvia de Esporas fuera del Refugio: usa Faros y Médicos contra la Carga Viral.',
         'horror',
       );
     }
@@ -164,8 +176,8 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         x: z.x + rng.range(-z.radius, z.radius),
         y: rng.range(2, 12),
         z: rng.range(0.15, 0.85),
-        vx: rng.range(-12, 12),
-        vy: rng.range(24, 58),
+        vx: rng.range(-14, 14),
+        vy: rng.range(26, 62),
         size: rng.chance(0.4) ? 3 : 2,
         color: rng.pick([PAL.tallowBright, PAL.tallowMid, PAL.rustMid]),
         life: 0.5,
@@ -179,7 +191,7 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         y: rng.range(4, 34),
         z: rng.range(0.15, 0.85),
         vx: rng.range(-14, 14),
-        vy: rng.range(4, 16),
+        vy: rng.range(6, 18),
         size: 3,
         color: rng.pick([PAL.bileLight, PAL.sporePale, PAL.bileMid]),
         life: 0.75,
@@ -187,30 +199,91 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         gravity: -4,
         kind: 'spore',
       });
+    } else if (z.kind === 'burrow_telegraph') {
+      // Cracking, trembling ground boil throwing upward dirt & gore chunks before eruption!
+      if (rng.chance(0.65)) {
+        spawnParticle(state, {
+          x: z.x + rng.range(-24, 24),
+          y: 3,
+          z: 0.5,
+          vx: rng.range(-38, 38),
+          vy: rng.range(36, 92),
+          size: rng.chance(0.35) ? 3 : 2,
+          color: z.scorched
+            ? rng.pick([PAL.tallowBright, PAL.slateLight])
+            : rng.pick([PAL.sandDark, PAL.bloodMid, PAL.fleshDark, PAL.boneShadow]),
+          life: 0.55,
+          maxLife: 0.55,
+          gravity: 225,
+          kind: 'gore',
+        });
+      }
+
+      // Check if an active incendiary_fire overlaps this tunnel -> counterplay!
+      if (!z.scorched) {
+        for (const other of state.zoneEffects) {
+          if (other.kind === 'incendiary_fire' && Math.abs(other.x - z.x) <= other.radius + 20) {
+            z.scorched = true;
+            spawnFloatingText(state, z.x, 32, 'TÚNEL QUEMADO', PAL.tallowBright, 1.3);
+          }
+        }
+      }
+
+      // When telegraph finishes -> erupt units!
+      if (z.life <= 0) {
+        spawnDecal(state, z.x, 0.5, 'burrow_hole', 18, rng);
+        spawnGoreBurst(state, z.x, 8, 0.5, 24, rng, true);
+        emitSound(state, 'pustule_burst', z.x, 1.0);
+        addMyceliumAt(state, z.x, 0.35, 70);
+
+        const infPop = state.units.filter((u) => u.faction === 'infected' && u.hp > 0).length;
+        const capRoom = Math.max(1, state.infectedEco.populationCap + 2 - infPop);
+
+        if (z.scorched) {
+          // Counterplay reward: Incendiary Purge killed most of the emerging brood!
+          const survivor = spawnUnit(state, 'erratic', z.x, rng, {
+            alerted: true,
+            stance: 'advance',
+          });
+          survivor.hp = Math.round(survivor.maxHp * 0.45);
+          pushChronicle(state, '🔥 La Purga Incendiaria calcinó casi toda la Eclosión Subterránea.', 'info');
+        } else {
+          const toSpawn: Array<'erratic' | 'bloater'> = ['erratic', 'erratic', 'bloater'];
+          for (let k = 0; k < Math.min(toSpawn.length, capRoom); k++) {
+            spawnUnit(state, toSpawn[k]!, z.x + rng.range(-26, 26), rng, {
+              alerted: true,
+              stance: 'advance',
+            });
+          }
+          pushChronicle(state, '☠ ¡El túnel subterráneo revienta escupiendo infectados!', 'horror');
+        }
+        state.zoneEffects.splice(i, 1);
+        continue;
+      }
     }
 
     if (z.tickTimer <= 0) {
       z.tickTimer = 0.5;
       if (z.kind === 'incendiary_fire') {
-        addMyceliumAt(state, z.x, -0.06);
+        addMyceliumAt(state, z.x, -0.07, z.radius);
         for (const u of state.units) {
           if (u.faction === 'infected' && u.hp > 0 && Math.abs(u.x - z.x) <= z.radius && u.altitude < 26) {
-            damageUnit(state, u, 14, 10, 0, 'healthy', rng);
+            damageUnit(state, u, 14, 10, 0, 'healthy', rng, undefined, { cauterize: true });
           }
         }
         for (const c of state.corpses) {
           if (!c.incinerated && Math.abs(c.x - z.x) <= z.radius) {
             c.incinerated = true;
-            c.burnedTimer = 1.5;
+            c.burnedTimer = 2.0;
             state.stats.corpsesIncinerated += 1;
           }
         }
       } else if (z.kind === 'miasma_cloud') {
         for (const u of state.units) {
           if (u.hp <= 0 || Math.abs(u.x - z.x) > z.radius) continue;
-          if (u.faction === 'healthy') {
-            u.viralLoad = Math.min(100, u.viralLoad + 6.5);
-          } else {
+          if (u.faction === 'healthy' && u.state !== 'mutating' && u.altitude < 36) {
+            u.viralLoad = Math.min(100, u.viralLoad + 5.8 * getViralResistance(u));
+          } else if (u.faction === 'infected') {
             u.hp = Math.min(u.maxHp, u.hp + 7);
           }
         }
@@ -233,19 +306,16 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
 function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): void {
   const phaseBonus = 1 + (state.outbreakPhase - 1) * 0.14;
 
-  // Healthy passive Amber refinery trickle (Desert Sapper mining multiplies this strongly!)
   const healthyAmberRate = 1.25 * phaseBonus;
   state.healthyEco.secondaryRate = Number(healthyAmberRate.toFixed(1));
   state.healthyEco.secondary += healthyAmberRate * dt;
 
-  // Compute total mycelium coverage %
   let mycSum = 0;
   for (let i = 0; i < MYCELIUM_SEGMENTS; i++) {
     mycSum += state.myceliumGrid[i]!;
   }
   state.myceliumPercent = Math.round((mycSum / MYCELIUM_SEGMENTS) * 100);
 
-  // Corrupted veins pump Spores & spread Mycelium!
   let corruptedCount = 0;
   for (const v of state.veins) {
     v.pulsePhase += dt * 2.5;
@@ -254,7 +324,7 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
       v.sporeTickTimer += dt;
       if (v.sporeTickTimer >= 1.2) {
         v.sporeTickTimer = 0;
-        addMyceliumAt(state, v.x, 0.025);
+        addMyceliumAt(state, v.x, 0.025, 65);
         if (rng.chance(0.6)) {
           spawnParticle(state, {
             x: v.x + rng.range(-8, 8),
@@ -274,7 +344,6 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
     }
   }
 
-  // Infected passive Biomass (Nest heart) + Spores (from Mycelium % + Corrupted Desert Veins)
   const infBiomassRate = (4.8 + (state.isNight ? 1.1 : 0)) * phaseBonus;
   const infSporeRate = (1.15 + state.myceliumPercent * 0.036 + corruptedCount * 1.15) * phaseBonus;
   state.infectedEco.primaryRate = Number(infBiomassRate.toFixed(1));
@@ -291,6 +360,16 @@ function updateTransientEffects(state: WorldState, dt: number): void {
   for (let i = state.beacons.length - 1; i >= 0; i--) {
     state.beacons[i]!.life -= dt;
     if (state.beacons[i]!.life <= 0) state.beacons.splice(i, 1);
+  }
+
+  for (let i = state.combatVfx.length - 1; i >= 0; i--) {
+    state.combatVfx[i]!.life -= dt;
+    if (state.combatVfx[i]!.life <= 0) state.combatVfx.splice(i, 1);
+  }
+
+  for (let i = state.threatAlerts.length - 1; i >= 0; i--) {
+    state.threatAlerts[i]!.life -= dt;
+    if (state.threatAlerts[i]!.life <= 0) state.threatAlerts.splice(i, 1);
   }
 
   for (let i = state.particles.length - 1; i >= 0; i--) {

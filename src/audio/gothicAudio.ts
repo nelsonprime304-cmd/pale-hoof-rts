@@ -26,6 +26,7 @@ export class GothicAudioEngine {
   private sfxVolume = 0.72;
   private musicTimer = 0;
   private noteIndex = 0;
+  private sfxLastPlayed = new Map<string, number>();
 
   unlock(): void {
     if (this.initialized) {
@@ -40,9 +41,17 @@ export class GothicAudioEngine {
     const ctx = new AudioCtx();
     this.ctx = ctx;
 
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -16;
+    comp.knee.value = 12;
+    comp.ratio.value = 6;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.14;
+    comp.connect(ctx.destination);
+
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = this.muted ? 0 : 0.82;
-    this.masterGain.connect(ctx.destination);
+    this.masterGain.gain.value = this.muted ? 0 : 0.85;
+    this.masterGain.connect(comp);
 
     this.musicGain = ctx.createGain();
     this.musicGain.gain.value = this.musicVolume;
@@ -53,7 +62,7 @@ export class GothicAudioEngine {
     this.sfxGain.connect(this.masterGain);
 
     this.ambGain = ctx.createGain();
-    this.ambGain.gain.value = 0.36;
+    this.ambGain.gain.value = 0.36 * this.sfxVolume;
     this.ambGain.connect(this.masterGain);
 
     this.noiseBuffer = this.createNoiseBuffer(ctx, 2.5);
@@ -64,7 +73,7 @@ export class GothicAudioEngine {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.82, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.85, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -83,6 +92,9 @@ export class GothicAudioEngine {
     this.sfxVolume = Math.max(0, Math.min(1, v));
     if (this.sfxGain && this.ctx) {
       this.sfxGain.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.05);
+    }
+    if (this.ambGain && this.ctx) {
+      this.ambGain.gain.setTargetAtTime(0.36 * this.sfxVolume, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -258,18 +270,35 @@ export class GothicAudioEngine {
 
   private playSoundEvent(ev: SoundEvent, camCenterX: number): void {
     if (!this.ctx || !this.sfxGain) return;
+
+    // Throttle rapid overlapping identical combat SFX to prevent audio mud
+    const nowMs = performance.now();
+    const minGap =
+      ev.kind === 'mine_clink'
+        ? 120
+        : ev.kind === 'melee_clang' || ev.kind === 'bite' || ev.kind === 'crossbow' || ev.kind === 'flesh_tear'
+          ? 65
+          : 25;
+    const prevMs = this.sfxLastPlayed.get(ev.kind) ?? 0;
+    if (nowMs - prevMs < minGap) return;
+    this.sfxLastPlayed.set(ev.kind, nowMs);
+
     const dist = Math.abs(ev.x - camCenterX);
     const globalSound =
       ev.kind === 'evacuation_bell' ||
       ev.kind === 'hysteria_shriek' ||
+      ev.kind === 'threat_horn' ||
       ev.kind === 'ui_click' ||
       ev.kind === 'phase_shift';
+    const semiGlobal = ev.kind === 'burrow_rumble' || ev.kind === 'mutation';
 
-    const atten = globalSound ? 1 : Math.max(0, 1 - dist / 760);
+    const rawAtten = Math.max(0, 1 - dist / 780);
+    const atten = globalSound ? 1 : semiGlobal ? Math.max(0.36, rawAtten) : rawAtten;
     if (atten <= 0.04) return;
 
     const vol = atten * (ev.volume ?? 1);
     const panVal = globalSound ? 0 : Math.max(-0.85, Math.min(0.85, (ev.x - camCenterX) / 420));
+    const jit = 0.93 + Math.random() * 0.14; // subtle +-7% organic pitch variation
 
     const out = this.ctx.createGain();
     out.gain.value = vol;
@@ -285,54 +314,67 @@ export class GothicAudioEngine {
     const now = this.ctx.currentTime;
     switch (ev.kind) {
       case 'crossbow':
-        this.tone(out, 'triangle', 460, 130, 0.09, 0.22);
+        this.tone(out, 'triangle', 460 * jit, 130 * jit, 0.09, 0.22);
         this.noiseBurst(out, 1800, 0.06, 0.14);
         break;
       case 'melee_clang':
-        this.tone(out, 'square', 920, 410, 0.11, 0.14);
-        this.tone(out, 'triangle', 1420, 620, 0.13, 0.12);
+        this.tone(out, 'square', 920 * jit, 410 * jit, 0.11, 0.14);
+        this.tone(out, 'triangle', 1420 * jit, 620 * jit, 0.13, 0.12);
         break;
       case 'flesh_tear':
       case 'bite':
-        this.noiseBurst(out, 520, 0.14, 0.26);
-        this.tone(out, 'sawtooth', 165, 58, 0.14, 0.2);
+        this.noiseBurst(out, 520 * jit, 0.14, 0.26);
+        this.tone(out, 'sawtooth', 165 * jit, 58, 0.14, 0.2);
         break;
       case 'pustule_burst':
         this.noiseBurst(out, 360, 0.28, 0.38);
-        this.tone(out, 'sawtooth', 140, 36, 0.28, 0.3);
+        this.tone(out, 'sawtooth', 140 * jit, 36, 0.28, 0.3);
         break;
       case 'mortar_boom':
         this.noiseBurst(out, 190, 0.45, 0.48);
         this.tone(out, 'sine', 115, 28, 0.45, 0.46);
         break;
       case 'beam_purge':
-        this.tone(out, 'sawtooth', 520, 260, 0.24, 0.18);
-        this.tone(out, 'triangle', 780, 440, 0.22, 0.14);
+        this.tone(out, 'sawtooth', 520 * jit, 260, 0.24, 0.18);
+        this.tone(out, 'triangle', 780 * jit, 440, 0.22, 0.14);
         break;
       case 'cough':
         this.noiseBurst(out, 740, 0.09, 0.18);
-        this.tone(out, 'sawtooth', 190, 110, 0.09, 0.12);
+        this.tone(out, 'sawtooth', 190 * jit, 110, 0.09, 0.12);
         break;
       case 'mutation':
         this.tone(out, 'sawtooth', 95, 310, 0.42, 0.28);
         this.noiseBurst(out, 420, 0.45, 0.34);
         break;
+      case 'burrow_rumble':
+        // Seismic sub-bass earth cracking + wet organic tearing telegraph!
+        this.tone(out, 'sine', 68, 28, 0.95, 0.44, 0);
+        this.noiseBurst(out, 160, 0.85, 0.38);
+        this.tone(out, 'sawtooth', 92, 46, 0.55, 0.22, 0.22);
+        break;
+      case 'threat_horn':
+        // Deep ominous quarantine brass horn warning!
+        this.tone(out, 'sawtooth', 146.8, 138, 0.65, 0.24, 0);
+        this.tone(out, 'triangle', 220, 207, 0.65, 0.16, 0);
+        this.tone(out, 'sawtooth', 130.8, 124, 0.7, 0.22, 0.35);
+        break;
+      case 'incinerate':
+        this.noiseBurst(out, 680 * jit, 0.28, 0.22);
+        this.tone(out, 'triangle', 260, 120, 0.22, 0.12);
+        break;
       case 'wall_bonk':
-        // Distinct hollow stone *TOC!* when goofy idle infected bonk their heads on walls!
-        this.tone(out, 'triangle', 210, 74, 0.12, 0.34);
+        this.tone(out, 'triangle', 210 * jit, 74, 0.12, 0.34);
         this.noiseBurst(out, 480, 0.07, 0.16);
         break;
       case 'clown_giggle':
-        // Uncanny warped staccato descending giggle
-        this.tone(out, 'triangle', 540, 390, 0.07, 0.16, 0);
-        this.tone(out, 'triangle', 480, 310, 0.08, 0.16, 0.09);
-        this.tone(out, 'triangle', 420, 250, 0.09, 0.14, 0.19);
+        this.tone(out, 'triangle', 540 * jit, 390, 0.07, 0.16, 0);
+        this.tone(out, 'triangle', 480 * jit, 310, 0.08, 0.16, 0.09);
+        this.tone(out, 'triangle', 420 * jit, 250, 0.09, 0.14, 0.19);
         break;
       case 'civilian_panic':
-        this.tone(out, 'sawtooth', 620, 410, 0.22, 0.18);
+        this.tone(out, 'sawtooth', 620 * jit, 410, 0.22, 0.18);
         break;
       case 'evacuation_bell':
-        // Deep bronze gothic church bell toll!
         this.tone(out, 'sine', 293.66, 290, 1.4, 0.34, 0);
         this.tone(out, 'triangle', 587.3, 580, 0.9, 0.16, 0);
         this.tone(out, 'sine', 293.66, 290, 1.4, 0.3, 0.55);
@@ -366,10 +408,10 @@ export class GothicAudioEngine {
         this.tone(out, 'sine', 125, 62, 0.25, 0.26);
         break;
       case 'mine_clink':
-        this.tone(out, 'square', 1320, 880, 0.06, 0.09);
+        this.tone(out, 'square', 1320 * jit, 880, 0.06, 0.09);
         break;
       case 'heal_chime':
-        this.tone(out, 'sine', 523, 659, 0.22, 0.12);
+        this.tone(out, 'sine', 523 * jit, 659 * jit, 0.22, 0.12);
         break;
       case 'quarantine_exec':
         this.noiseBurst(out, 980, 0.14, 0.34);

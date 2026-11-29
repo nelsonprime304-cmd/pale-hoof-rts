@@ -42,6 +42,8 @@ function resizeCanvas(): void {
     const botH = bottomDock ? Math.ceil(bottomDock.getBoundingClientRect().height) : 120;
     stage.style.top = `${topH}px`;
     stage.style.bottom = `${botH}px`;
+    document.documentElement.style.setProperty('--top-bar-h', `${topH}px`);
+    document.documentElement.style.setProperty('--bottom-dock-h', `${botH}px`);
   } else {
     stage.style.top = '0px';
     stage.style.bottom = '0px';
@@ -64,6 +66,15 @@ function resizeCanvas(): void {
   mainCanvas.height = Math.max(VIEW_H, Math.round(h * dpr));
 }
 
+function syncSettingsFromUi(): void {
+  const dither = document.getElementById('set-dither') as HTMLInputElement | null;
+  const shake = document.getElementById('set-shake') as HTMLInputElement | null;
+  const gore = document.getElementById('set-gore') as HTMLInputElement | null;
+  if (dither) state.settings.ditherLighting = dither.checked;
+  if (shake) state.settings.screenShake = shake.checked;
+  if (gore) state.settings.highGore = gore.checked;
+}
+
 function startNewMatch(opts: {
   mode: GameMode;
   scenario: ScenarioId;
@@ -71,6 +82,7 @@ function startNewMatch(opts: {
 }): void {
   audio.unlock();
   state = createInitialWorldState(opts);
+  syncSettingsFromUi();
   rng = new SeededRng(state.seed);
   inGame = true;
   document.body.classList.add('in-game');
@@ -79,7 +91,6 @@ function startNewMatch(opts: {
   camera.zoom = 1;
   camera.shake = 0;
 
-  // Frame camera on player's starting biome (or center Desert for Spectator)
   if (opts.mode === 'healthy') {
     camera.x = 60;
   } else if (opts.mode === 'infected') {
@@ -124,6 +135,7 @@ input = new InputController(mainCanvas, minimapCanvas, {
   getState: () => state,
   getCamera: () => camera,
   getRng: () => rng,
+  getEdgeAlerts: () => renderer.edgeAlertHitboxes,
   isInGame: () => inGame,
   onUnlockAudio: () => audio.unlock(),
   onTogglePauseMenu: () => hud.togglePauseModal(),
@@ -131,6 +143,13 @@ input = new InputController(mainCanvas, minimapCanvas, {
 });
 
 window.addEventListener('resize', resizeCanvas);
+if (typeof ResizeObserver !== 'undefined') {
+  const ro = new ResizeObserver(() => resizeCanvas());
+  const topEl = document.getElementById('top-bar');
+  const botEl = document.getElementById('bottom-dock');
+  if (topEl) ro.observe(topEl);
+  if (botEl) ro.observe(botEl);
+}
 resizeCanvas();
 
 // Main fixed-timestep simulation + 60fps crisp pixel-art render loop
@@ -157,12 +176,17 @@ function frame(now: number): void {
     }
   }
 
-  // Trigger micro screen-shake on big sound events (explosions, pustule ruptures, mutations)
+  // Trigger micro screen-shake on big sound events (explosions, pustule ruptures, mutations, burrow eruptions)
   for (const ev of state.soundQueue) {
-    if (ev.kind === 'mortar_boom' || ev.kind === 'pustule_burst' || ev.kind === 'mutation') {
+    if (
+      ev.kind === 'mortar_boom' ||
+      ev.kind === 'pustule_burst' ||
+      ev.kind === 'mutation' ||
+      ev.kind === 'burrow_rumble'
+    ) {
       const camCenter = camera.x + (VIEW_W / camera.zoom) * 0.5;
-      if (Math.abs(ev.x - camCenter) < 480) {
-        camera.shake = Math.min(5, camera.shake + (ev.kind === 'mortar_boom' ? 3.5 : 2.2));
+      if (Math.abs(ev.x - camCenter) < 520) {
+        camera.shake = Math.min(5, camera.shake + (ev.kind === 'mortar_boom' ? 3.5 : 2.3));
       }
     }
   }

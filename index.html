@@ -45,6 +45,7 @@
               <span id="hud-weather" class="weather-tag">☀ CENIZA DESPEJADA</span>
             </div>
             <div class="clock-controls">
+              <button id="btn-viral-alert" class="bar-btn viral-pill hidden" title="Saltar al poni con contagio crítico">☣ CRÍTICO (0)</button>
               <button id="btn-tactical-pause" class="bar-btn" title="Pausa Táctica (Espacio)">⏸ PAUSA [ESP]</button>
               <button id="btn-speed" class="bar-btn" title="Velocidad de simulación">1×</button>
               <button id="btn-zoom" class="bar-btn" title="Zoom entero pixel-perfect (Z o Rueda)">ZOOM 1×</button>
@@ -56,7 +57,7 @@
 
           <section class="faction-strip infected-strip" aria-label="Recursos Plaga Infectada">
             <div class="stat-pill base-hp" title="Integridad del Corazón del Nido">
-              <span>NIDO</span><b id="hud-i-base">2800</b>
+              <span>NIDO</span><b id="hud-i-base">3800</b>
             </div>
             <div class="stat-pill" title="Tamaño de la horda infectada">
               <span>HORDA</span><b id="hud-i-pop">0/34</b>
@@ -70,6 +71,8 @@
             <div class="strip-title">PLAGA</div>
           </section>
         </header>
+
+        <div id="hud-toast" class="hud-toast hidden"></div>
 
         <!-- BOTTOM COMMAND DOCK -->
         <footer id="bottom-dock">

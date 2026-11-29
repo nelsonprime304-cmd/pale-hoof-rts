@@ -219,6 +219,9 @@ export interface CombatUnit {
   diveState: 'cruising' | 'diving' | 'recovering';
   speechGlyph: string | null;
   speechTimer: number;
+  slowTimer: number;
+  holdAnchorX: number | null;
+  lastAttackProgress: number;
 }
 
 export interface CivilianPony {
@@ -327,8 +330,15 @@ export interface Corpse {
   z: number;
   faction: Faction;
   tribe: PonyTribe | 'fauna';
+  unitKind: UnitKind | FaunaKind | 'civilian';
   coatColor: string;
+  coatDark: string;
+  maneColor: string;
+  facing: 1 | -1;
+  variant: 0 | 1 | 2;
+  isBackground?: boolean;
   biomassRemaining: number;
+  maxBiomass: number;
   decayTimer: number;
   reanimateProgress: number; // 0..100 when on mycelium / spore rain
   incinerated: boolean;
@@ -356,6 +366,8 @@ export interface Projectile {
   life: number;
   maxLife: number;
   color: string;
+  cauterize?: boolean;
+  slowDuration?: number;
 }
 
 export interface Particle {
@@ -375,10 +387,34 @@ export interface Particle {
 export interface GoreDecal {
   x: number;
   z: number;
-  kind: 'blood_pool' | 'viscera' | 'scorch' | 'bile_stain' | 'bone_bits';
+  kind: 'blood_pool' | 'viscera' | 'scorch' | 'bile_stain' | 'bone_bits' | 'burrow_hole';
   size: number;
   seed: number;
   alpha: number;
+}
+
+export interface CombatVfx {
+  id: number;
+  kind: 'slash' | 'claw' | 'bite' | 'howl_ring' | 'heal_beam' | 'cauterize';
+  x: number;
+  y: number;
+  z: number;
+  x2?: number;
+  y2?: number;
+  facing: 1 | -1;
+  life: number;
+  maxLife: number;
+  color: string;
+  radius?: number;
+}
+
+export interface ThreatAlert {
+  id: number;
+  x: number;
+  label: string;
+  severity: 'warn' | 'horror';
+  life: number;
+  maxLife: number;
 }
 
 export interface FloatingText {
@@ -400,12 +436,14 @@ export interface PheromoneBeacon {
 
 export interface ActiveZoneEffect {
   id: number;
-  kind: 'incendiary_fire' | 'miasma_cloud' | 'solar_ward';
+  kind: 'incendiary_fire' | 'miasma_cloud' | 'solar_ward' | 'burrow_telegraph';
   x: number;
   radius: number;
   life: number;
   maxLife: number;
   tickTimer: number;
+  spawnedCount?: number;
+  scorched?: boolean;
 }
 
 export interface BackgroundProp {
@@ -459,7 +497,10 @@ export interface SoundEvent {
     | 'heal_chime'
     | 'quarantine_exec'
     | 'ui_click'
-    | 'phase_shift';
+    | 'phase_shift'
+    | 'burrow_rumble'
+    | 'threat_horn'
+    | 'incinerate';
   x: number;
   volume?: number;
 }
@@ -552,11 +593,15 @@ export interface WorldState {
   beacons: PheromoneBeacon[];
   zoneEffects: ActiveZoneEffect[];
   props: BackgroundProp[];
+  combatVfx: CombatVfx[];
+  threatAlerts: ThreatAlert[];
 
-  // AI commander timers
+  // AI commander & wave director timers
   healthyAiTimer: number;
   infectedAiTimer: number;
   ambientWaveTimer: number;
+  waveWarned: boolean;
+  threatHornCooldown: number;
 
   // Inspection & UI feedback
   selectedNodeId: number | null;

@@ -30,6 +30,7 @@ export interface InputCallbacks {
   getState: () => WorldState;
   getCamera: () => CameraState;
   getRng: () => SeededRng;
+  getEdgeAlerts: () => readonly { x: number; y: number; w: number; h: number; targetWorldX: number }[];
   isInGame: () => boolean;
   onUnlockAudio: () => void;
   onTogglePauseMenu: () => void;
@@ -276,7 +277,8 @@ export class InputController {
       if (this.middleDragging) {
         const dx = e.clientX - this.middleLastClientX;
         this.middleLastClientX = e.clientX;
-        cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x - dx * 0.9));
+        const pxPerClient = viewSpan / Math.max(1, this.canvas.getBoundingClientRect().width);
+        cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x - dx * pxPerClient));
         return;
       }
 
@@ -317,7 +319,7 @@ export class InputController {
               e.shiftKey,
             );
             state.selectedNodeId = null;
-          } else {
+          } else if (!this.tryClickEdgeAlert(e.clientX, e.clientY)) {
             this.handleSingleClickInspect(state, pos.worldX, pos.iy, e.shiftKey);
           }
           this.cb.onHudDirty();
@@ -350,7 +352,6 @@ export class InputController {
       this.panCameraFromMinimap(e.clientX);
     });
 
-    // Touch controls for Minimap (mobile pan across all 3 biomes)
     this.minimap.addEventListener(
       'touchstart',
       (e) => {
@@ -371,15 +372,21 @@ export class InputController {
       { passive: false },
     );
 
-    // Touch controls for main Battlefield Canvas:
-    // - Horizontal swipe pans camera smoothly
-    // - Tap inspects/selects units, civilians, fauna, veins, build nodes (or deploys targeted ability / touch order)
-    // - Long press (~380ms) issues Right-Click Move / Attack / Pheromone order!
+    // Touch controls for main Battlefield Canvas
     this.canvas.addEventListener(
       'touchstart',
       (e) => {
         this.cb.onUnlockAudio();
-        if (!this.cb.isInGame() || e.touches.length !== 1) return;
+        if (!this.cb.isInGame()) return;
+        if (e.touches.length !== 1) {
+          // Cancel pending long-press cleanly on multi-touch
+          if (this.longPressTimer !== null) {
+            window.clearTimeout(this.longPressTimer);
+            this.longPressTimer = null;
+          }
+          this.touchActive = false;
+          return;
+        }
         const state = this.cb.getState();
         if (state.paused || state.winner) return;
 
@@ -418,7 +425,14 @@ export class InputController {
     this.canvas.addEventListener(
       'touchmove',
       (e) => {
-        if (!this.touchActive || !this.cb.isInGame() || e.touches.length !== 1) return;
+        if (!this.touchActive || !this.cb.isInGame()) return;
+        if (e.touches.length !== 1) {
+          if (this.longPressTimer !== null) {
+            window.clearTimeout(this.longPressTimer);
+            this.longPressTimer = null;
+          }
+          return;
+        }
         e.preventDefault();
         const t = e.touches[0]!;
         const dxTotal = Math.hypot(t.clientX - this.touchStartX, t.clientY - this.touchStartY);
@@ -434,11 +448,22 @@ export class InputController {
           this.touchLastX = t.clientX;
           const cam = this.cb.getCamera();
           const viewSpan = VIEW_W / cam.zoom;
-          cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x - dx * 1.15));
+          const pxPerClient = viewSpan / Math.max(1, this.canvas.getBoundingClientRect().width);
+          cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x - dx * pxPerClient));
         }
       },
       { passive: false },
     );
+
+    const cancelTouch = () => {
+      if (this.longPressTimer !== null) {
+        window.clearTimeout(this.longPressTimer);
+        this.longPressTimer = null;
+      }
+      this.touchActive = false;
+    };
+
+    this.canvas.addEventListener('touchcancel', cancelTouch, { passive: true });
 
     this.canvas.addEventListener(
       'touchend',
@@ -455,6 +480,8 @@ export class InputController {
         if (!touch) return;
         const state = this.cb.getState();
         if (state.paused || state.winner) return;
+
+        if (this.tryClickEdgeAlert(touch.clientX, touch.clientY)) return;
 
         const pos = this.clientToInternal(touch.clientX, touch.clientY);
         this.hoverWorldX = pos.worldX;
@@ -483,6 +510,21 @@ export class InputController {
       },
       { passive: false },
     );
+  }
+
+  private tryClickEdgeAlert(clientX: number, clientY: number): boolean {
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = (clientX - rect.left) / Math.max(1, rect.width);
+    const ny = (clientY - rect.top) / Math.max(1, rect.height);
+    for (const box of this.cb.getEdgeAlerts()) {
+      if (nx >= box.x && nx <= box.x + box.w && ny >= box.y && ny <= box.y + box.h) {
+        const cam = this.cb.getCamera();
+        const viewSpan = VIEW_W / cam.zoom;
+        cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, box.targetWorldX - viewSpan * 0.5));
+        return true;
+      }
+    }
+    return false;
   }
 
   public toggleZoom(): void {
@@ -514,7 +556,6 @@ export class InputController {
     iy: number,
     additive: boolean,
   ): void {
-    // 1. Check combat unit click (any faction — lets player inspect infected/enemies too!)
     const hitUnit = this.findUnitAt(state, worldX, iy, null);
     if (hitUnit) {
       if (!additive) {
@@ -528,9 +569,9 @@ export class InputController {
       return;
     }
 
-    // 2. Check Build Node click (opens Tower Construction / Upgrade panel!)
+    // Widened Build Node & Tall Tower hitbox (covers watchtowers & pyre beacons cleanly!)
     for (const node of state.buildNodes) {
-      if (Math.abs(node.x - worldX) <= 24 && Math.abs(ROAD_TOP_Y - 14 - iy) <= 44) {
+      if (Math.abs(node.x - worldX) <= 26 && iy >= ROAD_TOP_Y - 72 && iy <= ROAD_TOP_Y + 26) {
         if (!additive) for (const u of state.units) u.selected = false;
         state.selectedNodeId = node.id;
         state.inspected = { kind: 'node', id: node.id };
@@ -538,50 +579,45 @@ export class InputController {
       }
     }
 
-    // 3. Check living Background Sanctuary Civilian click!
     for (const civ of state.civilians) {
       if (civ.sheltered || civ.state === 'dead') continue;
       const cy = BG_LIFE_Y + civ.z * 14 - 12;
-      if (Math.abs(civ.x - worldX) <= 15 && Math.abs(cy - iy) <= 18) {
+      if (Math.abs(civ.x - worldX) <= 16 && Math.abs(cy - iy) <= 18) {
         state.selectedNodeId = null;
         state.inspected = { kind: 'civilian', id: civ.id };
         return;
       }
     }
 
-    // 4. Check Neutral Desert Fauna click!
     for (const f of state.fauna) {
       const fy = zToScreenY(f.z) - f.altitude - 8;
-      if (Math.abs(f.x - worldX) <= 16 && Math.abs(fy - iy) <= 16) {
+      if (Math.abs(f.x - worldX) <= 18 && Math.abs(fy - iy) <= 18) {
         state.selectedNodeId = null;
         state.inspected = { kind: 'fauna', id: f.id };
         return;
       }
     }
 
-    // 5. Check Desert Mineral Vein click!
     for (const v of state.veins) {
       const vy = zToScreenY(v.z) - 8;
-      if (Math.abs(v.x - worldX) <= 18 && Math.abs(vy - iy) <= 18) {
+      if (Math.abs(v.x - worldX) <= 20 && Math.abs(vy - iy) <= 20) {
         state.selectedNodeId = null;
         state.inspected = { kind: 'vein', id: v.id };
         return;
       }
     }
 
-    // 6. Check Main Bases click
-    if (Math.abs(HEALTHY_BASE_X - worldX) <= 44 && iy > 100 && iy < 250) {
+    if (Math.abs(HEALTHY_BASE_X - worldX) <= 44 && iy > 90 && iy < 260) {
       state.selectedNodeId = null;
       state.inspected = { kind: 'base', id: 1 };
       return;
     }
-    if (Math.abs(INFECTED_BASE_X - worldX) <= 46 && iy > 100 && iy < 250) {
+    if (Math.abs(INFECTED_BASE_X - worldX) <= 46 && iy > 90 && iy < 260) {
       state.selectedNodeId = null;
       state.inspected = { kind: 'base', id: 2 };
       return;
     }
 
-    // Clicking empty ground clears selection
     if (!additive) {
       for (const u of state.units) u.selected = false;
     }
@@ -596,14 +632,16 @@ export class InputController {
     factionFilter: 'healthy' | 'infected' | null,
   ) {
     let best = null;
-    let bestDist = 24;
+    let bestDist = Infinity;
     for (const u of state.units) {
       if (u.hp <= 0) continue;
       if (factionFilter && u.faction !== factionFilter) continue;
-      const uy = zToScreenY(u.z) - u.altitude - 12;
       const spec = UNIT_SPECS[u.kind];
+      const centerOffY = u.kind === 'apex_chimera' ? 26 : spec.isHero ? 18 : 13;
+      const uy = zToScreenY(u.z) - u.altitude - centerOffY;
+      const hitRadius = spec.radius + (u.kind === 'apex_chimera' ? 16 : 12);
       const d = Math.hypot(u.x - worldX, uy - iy);
-      if (d <= spec.radius + 11 && d < bestDist) {
+      if (d <= hitRadius && d < bestDist) {
         bestDist = d;
         best = u;
       }

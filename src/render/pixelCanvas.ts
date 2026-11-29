@@ -110,6 +110,8 @@ export function ditherVerticalBand(
 /**
  * Draws a crisp 1px gothic ink outline around non-transparent pixels in an offscreen sprite canvas.
  */
+let outlineScratchBuf = new Uint8ClampedArray(0);
+
 export function applyInkOutline(
   canvas: HTMLCanvasElement,
   outlineRgba: [number, number, number, number] = [11, 8, 9, 255],
@@ -122,7 +124,10 @@ export function applyInkOutline(
   const h = Math.min(canvas.height, regionH ?? canvas.height);
   const img = ctx.getImageData(0, 0, w, h);
   const src = img.data;
-  const out = new Uint8ClampedArray(src);
+  if (outlineScratchBuf.length < src.length) {
+    outlineScratchBuf = new Uint8ClampedArray(src.length);
+  }
+  outlineScratchBuf.set(src);
 
   const idx = (x: number, y: number) => (y * w + x) * 4;
   for (let y = 1; y < h - 1; y++) {
@@ -135,13 +140,13 @@ export function applyInkOutline(
         src[idx(x, y - 1) + 3]! > 20 ||
         src[idx(x, y + 1) + 3]! > 20
       ) {
-        out[i] = outlineRgba[0];
-        out[i + 1] = outlineRgba[1];
-        out[i + 2] = outlineRgba[2];
-        out[i + 3] = outlineRgba[3];
+        outlineScratchBuf[i] = outlineRgba[0];
+        outlineScratchBuf[i + 1] = outlineRgba[1];
+        outlineScratchBuf[i + 2] = outlineRgba[2];
+        outlineScratchBuf[i + 3] = outlineRgba[3];
       }
     }
   }
-  img.data.set(out);
+  src.set(outlineScratchBuf.subarray(0, src.length));
   ctx.putImageData(img, 0, 0);
 }
