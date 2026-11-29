@@ -26,10 +26,12 @@ import type {
   UnitKind,
   WorldState,
 } from '../core/types';
+import { getHeroPortraitUrl } from '../render/portraitRenderer';
 import {
   canConstructTower,
   canTrainUnit,
   canTriggerAbility,
+  canTriggerCelestiaJudgment,
   canTriggerHeroSkill,
   changeCanterlotDiplomacy,
   constructTower,
@@ -41,11 +43,13 @@ import {
   setSelectedStance,
   trainUnit,
   triggerAbility,
+  triggerCelestiaJudgment,
   triggerHeroSkill,
   upgradeTower,
 } from '../sim/commands';
 import { getVeteranTitle } from '../sim/combat';
 import { executeQuarantineSacrifice } from '../sim/contagion';
+import { CANONICAL_CAST, dismissActiveDialogue } from '../sim/dialogue';
 
 export interface HudCallbacks {
   getState: () => WorldState;
@@ -70,19 +74,27 @@ export interface HudCallbacks {
 /**
  * Manages the entire Gothic RTS UI shell:
  * - Animated Title & Skirmish Setup Screen (Classic 2-Way & Peñón de Canterlot 3-Way)
- * - Compact Top Resource / Day-Night / Outbreak Phase / Canterlot Telemetry & Diplomacy Bar
- * - Bottom Command Dock (Asymmetric Recruitment, Royal Decrees, Inherited Legacy Node Restoration, Diplomacy Override, Inspector, Chronicle)
- * - Pause/Settings Modal, Field Manual (Grimorio de Cuarentena + Novedades v0.2), and Victory/Defeat Report
+ * - Compact Top Resource / Day-Night / Lunar & Celestia Events / Canterlot Telemetry Bar
+ * - Non-blocking Gothic Battlefield Dialogue Banner with Dual Pixel-Art Portraits
+ * - Bottom Command Dock (9-Unit Asymmetric Roster, Abilities, [R] Hero Skill, [T] Celestia Judgment, Portrait Inspector, Chronicle)
+ * - Pause/Settings Modal, Grimorio de Cuarentena (11-Hero Illustrated Codex + v0.3 Changelog), and Victory/Defeat Report
  */
 export class HudController {
   private setupMode: GameMode = 'healthy';
   private setupMapPreset: MapPreset = 'canterlot_3way';
   private setupScenario: ScenarioId = 'first_outbreak';
   private setupDifficulty: DifficultyId = 'cuarentena';
-  private manualTab: 'healthy' | 'infected' | 'canterlot' | 'towers' | 'controls' | 'changelog' =
-    'healthy';
+  private manualTab:
+    | 'heroes'
+    | 'healthy'
+    | 'infected'
+    | 'canterlot'
+    | 'towers'
+    | 'controls'
+    | 'changelog' = 'heroes';
   private lastDeckSignature = '';
   private lastSideSignature = '';
+  private lastDialogueId: string | null = null;
   private deckPointerDown = false;
   private lastToastEntryId = 0;
   private toastTimeout: number | null = null;
@@ -161,6 +173,7 @@ export class HudController {
       this.el('game-hud').classList.remove('hidden');
       this.el('victory-modal').classList.add('hidden');
       this.lastToastEntryId = 0;
+      this.resetDialogueBanner();
       this.cb.onStartMatch({
         mode: this.setupMode,
         scenario: this.setupScenario,
@@ -248,6 +261,8 @@ export class HudController {
     this.el('btn-restart').addEventListener('click', () => {
       this.togglePauseModal(false);
       this.el('victory-modal').classList.add('hidden');
+      this.lastToastEntryId = 0;
+      this.resetDialogueBanner();
       this.cb.onStartMatch({
         mode: this.setupMode,
         scenario: this.setupScenario,
@@ -261,6 +276,7 @@ export class HudController {
       this.el('victory-modal').classList.add('hidden');
       this.el('game-hud').classList.add('hidden');
       this.el('title-screen').classList.remove('hidden');
+      this.resetDialogueBanner();
       this.cb.onReturnTitle();
     });
 
@@ -291,10 +307,17 @@ export class HudController {
     this.el('btn-close-manual').addEventListener('click', () => {
       this.el('manual-modal').classList.add('hidden');
     });
+    this.el('btn-dismiss-dialogue').addEventListener('click', () => {
+      dismissActiveDialogue(this.cb.getState());
+      this.lastDialogueId = null;
+      this.updateDialogueBanner(this.cb.getState());
+    });
 
     // Victory screen buttons
     this.el('btn-victory-rematch').addEventListener('click', () => {
       this.el('victory-modal').classList.add('hidden');
+      this.lastToastEntryId = 0;
+      this.resetDialogueBanner();
       this.cb.onStartMatch({
         mode: this.setupMode,
         scenario: this.setupScenario,
@@ -307,8 +330,14 @@ export class HudController {
       this.el('victory-modal').classList.add('hidden');
       this.el('game-hud').classList.add('hidden');
       this.el('title-screen').classList.remove('hidden');
+      this.resetDialogueBanner();
       this.cb.onReturnTitle();
     });
+  }
+
+  private resetDialogueBanner(): void {
+    this.lastDialogueId = null;
+    this.el('dialogue-banner').classList.add('hidden');
   }
 
   public togglePauseModal(force?: boolean): void {
@@ -407,25 +436,33 @@ export class HudController {
       dipEl.className = `diplomacy-badge ${dip}`;
     }
 
-    // Day/Night, Phase & Weather indicator
+    // Day/Night, Phase, Lunar Event, Celestia Awakening & Weather indicator
     const phaseRoman = ['I', 'II', 'III', 'IV'][state.outbreakPhase - 1] ?? 'I';
-    const weatherLabel =
-      state.weather === 'sandstorm'
-        ? '🌪 TORMENTA DE ARENA'
-        : state.weather === 'spore_rain'
-          ? '☣ LLUVIA DE ESPORAS'
-          : state.isNight
-            ? '☾ LUNA DE SANGRE'
-            : '☀ CENIZA DESPEJADA';
+    const weatherLabel = state.celestiaEvent.active
+      ? '☀ JUICIO DE CELESTIA'
+      : state.lunarEvent === 'vigilia_lunar'
+        ? '☾ VIGILIA LUNAR'
+        : state.lunarEvent === 'marea_pesadilla'
+          ? '☾ MAREA PESADILLA'
+          : state.weather === 'sandstorm'
+            ? '🌪 TORMENTA DE ARENA'
+            : state.weather === 'spore_rain'
+              ? '☣ LLUVIA DE ESPORAS'
+              : state.isNight
+                ? '☾ LUNA DE SANGRE'
+                : '☀ CENIZA DESPEJADA';
     this.el('hud-day-phase').textContent = `DÍA ${state.dayNumber} · FASE ${phaseRoman}`;
     this.el('hud-weather').textContent = weatherLabel;
     this.el('hud-weather').className = `weather-tag ${
-      state.weather === 'spore_rain' || state.isNight
-        ? 'danger'
-        : state.weather === 'sandstorm'
-          ? 'warn'
+      state.celestiaEvent.active || state.lunarEvent === 'vigilia_lunar' || state.weather === 'sandstorm'
+        ? 'warn'
+        : state.weather === 'spore_rain' || state.isNight
+          ? 'danger'
           : ''
     }`;
+
+    // Non-blocking Gothic Battlefield Dialogue Banner with Dual Pixel-Art Portraits
+    this.updateDialogueBanner(state);
 
     // Critical Viral Alert Pill in top bar
     const critCount = state.units.filter(
@@ -469,6 +506,7 @@ export class HudController {
         : null;
     const faction = state.playerFaction;
     const activeHero = faction ? getActiveFactionHero(state, faction) : null;
+    const celestiaReady = faction ? canTriggerCelestiaJudgment(state, faction).ok : false;
 
     // Exact affordability & lock bitmask so deck only rebuilds when a button state actually changes!
     let deckMask = '';
@@ -513,6 +551,8 @@ export class HudController {
       state.targetingAbility ?? 'none',
       activeHero?.kind ?? 'nohero',
       Math.ceil(activeHero?.heroSkillCooldown ?? 0),
+      celestiaReady ? 1 : 0,
+      state.celestiaEvent.active ? 1 : 0,
       state.diplomacy.canterlotRefugioStance,
       this.cb.isTouchOrderMode() ? 1 : 0,
     ].join('|');
@@ -546,6 +586,43 @@ export class HudController {
     }
   }
 
+  private updateDialogueBanner(state: WorldState): void {
+    const dlg = state.activeDialogue;
+    const banner = this.el('dialogue-banner');
+    if (!dlg) {
+      if (this.lastDialogueId !== null) {
+        this.lastDialogueId = null;
+        banner.classList.add('hidden');
+      }
+      return;
+    }
+
+    if (dlg.id === this.lastDialogueId) return;
+    this.lastDialogueId = dlg.id;
+
+    banner.className = `dialogue-banner tone-${dlg.tone}`;
+    const spWrap = banner.querySelector('.dlg-portrait-wrap.speaker');
+    if (spWrap) spWrap.className = `dlg-portrait-wrap speaker ${dlg.speakerFaction}`;
+
+    const spImg = this.el<HTMLImageElement>('dlg-speaker-img');
+    spImg.src = getHeroPortraitUrl(dlg.speakerId);
+    spImg.alt = dlg.speakerName;
+
+    this.el('dlg-speaker-name').textContent = dlg.speakerName;
+    this.el('dlg-speaker-title').textContent = dlg.speakerTitle;
+    this.el('dlg-text').textContent = `«${dlg.text}»`;
+
+    const lsWrap = this.el('dlg-listener-wrap');
+    if (dlg.listenerId) {
+      const lsImg = this.el<HTMLImageElement>('dlg-listener-img');
+      lsImg.src = getHeroPortraitUrl(dlg.listenerId);
+      lsImg.alt = dlg.listenerName ?? '';
+      lsWrap.classList.remove('hidden');
+    } else {
+      lsWrap.classList.add('hidden');
+    }
+  }
+
   private renderCommandDeck(state: WorldState): void {
     const deck = this.el('hud-command-deck');
     const faction = state.playerFaction;
@@ -554,7 +631,7 @@ export class HudController {
       deck.innerHTML = `
         <div class="spectator-banner">
           <strong>MODO ESPECTADOR · ${state.canterlotBase ? '3 FACCIONES IA ACTIVAS' : 'IA vs IA'}</strong>
-          <span>${state.canterlotBase ? 'Refugio, Plaga y Remanentes de Canterlot operan de forma autónoma con diplomacia viva. Toca cualquier poni, reliquia o nodo para inspeccionarlo.' : 'Ambos comandantes RTS operan de forma autónoma. Toca o haz clic en cualquier poni, civil, criatura del desierto o nodo para inspeccionar su mente en tiempo real.'}</span>
+          <span>${state.canterlotBase ? 'Refugio, Plaga y Remanentes de Canterlot operan de forma autónoma con diplomacia viva y diálogos de héroes. Toca cualquier poni, reliquia o nodo para inspeccionarlo.' : 'Ambos comandantes RTS operan de forma autónoma. Toca o haz clic en cualquier poni, civil, criatura del desierto o nodo para inspeccionar su mente en tiempo real.'}</span>
         </div>`;
       return;
     }
@@ -568,7 +645,7 @@ export class HudController {
       }
     }
 
-    // Otherwise show asymmetric Unit Recruitment + Commander Abilities / Royal Decrees + [R] Hero Skill + Stance/Diplomacy strip!
+    // Otherwise show 9-Unit Asymmetric Recruitment + Abilities / Decrees + [R] Hero Skill + [T] Celestia Judgment!
     const unitOrder =
       faction === 'canterlot'
         ? CANTERLOT_UNIT_ORDER
@@ -597,9 +674,9 @@ export class HudController {
             : `${spec.costPrimary}${pSym}`;
         return `
           <button class="cmd-btn ${canterlotCls} ${spec.isHero ? 'hero-btn' : ''} ${!check.ok ? 'disabled' : ''}"
-            data-train="${kind}" title="${spec.name}: ${spec.role}${check.reason ? ` (${check.reason})` : ''}">
+            data-train="${kind}" title="${spec.name}${spec.heroTitle ? ` (${spec.heroTitle})` : ''}: ${spec.role}${check.reason ? ` (${check.reason})` : ''}">
             <span class="hk">[${spec.hotkey}]</span>
-            <span class="lbl">${spec.shortName}</span>
+            <span class="lbl">${spec.isHero ? '★ ' : ''}${spec.shortName}</span>
             <span class="cost">${locked ? `FASE ${spec.unlockPhase}` : costTxt}</span>
           </button>`;
       })
@@ -621,19 +698,31 @@ export class HudController {
       })
       .join('');
 
-    // Active Apex Hero Signature Skill button ([R]) whenever your Hero is on the battlefield!
+    // Active Canonical Hero Signature Skill button ([R]) whenever a Hero is on the battlefield!
     const activeHero = getActiveFactionHero(state, faction);
     const heroSkillSpec = activeHero ? getHeroSkillSpec(activeHero.kind) : null;
     const heroSkillCheck = activeHero ? canTriggerHeroSkill(state, faction) : { ok: false };
     const heroSkillBtn =
       activeHero && heroSkillSpec
         ? `<button class="cmd-btn ability-btn hero-skill-btn ${heroSkillCheck.ok ? 'ready' : 'disabled'}"
-             id="btn-hero-skill" title="${heroSkillSpec.name} (${UNIT_SPECS[activeHero.kind].shortName}): ${heroSkillSpec.description}">
+             id="btn-hero-skill" title="${heroSkillSpec.name} (${UNIT_SPECS[activeHero.kind].name}): ${heroSkillSpec.description}">
              <span class="hk">[R]</span>
              <span class="lbl">✦ ${heroSkillSpec.shortName}</span>
-             <span class="cost">${activeHero.heroSkillCooldown > 0 ? `${Math.ceil(activeHero.heroSkillCooldown)}s` : 'LISTO'}</span>
+             <span class="cost">${activeHero.heroSkillCooldown > 0 ? `${Math.ceil(activeHero.heroSkillCooldown)}s` : UNIT_SPECS[activeHero.kind].shortName}</span>
            </button>`
         : '';
+
+    // Phase IV / Crisis Awakening of Princess Celestia button ([T]) for Refugio & Canterlot!
+    const celestiaCheck = canTriggerCelestiaJudgment(state, faction);
+    const showCelestiaBtn = celestiaCheck.ok || state.celestiaEvent.active;
+    const celestiaBtn = showCelestiaBtn
+      ? `<button class="cmd-btn ability-btn celestia-btn ${celestiaCheck.ok ? '' : 'disabled'}"
+           id="btn-celestia-judgment" title="Despertar de Princesa Celestia — Juicio Solar: pilar dorado único por partida que purga el valle entero.">
+           <span class="hk">[T]</span>
+           <span class="lbl">☀ CELESTIA</span>
+           <span class="cost">${state.celestiaEvent.active ? 'ACTIVO' : 'JUICIO'}</span>
+         </button>`
+      : '';
 
     const selectedCount = state.units.filter((u) => u.faction === faction && u.selected && u.hp > 0).length;
     const orderActive = this.cb.isTouchOrderMode();
@@ -666,11 +755,10 @@ export class HudController {
             }
           </div>`;
 
-    const gridColsCls = faction === 'canterlot' ? 'six-cols' : '';
     deck.innerHTML = `
       ${stanceRow}
-      <div class="cmd-grid ${gridColsCls}">${unitButtons}</div>
-      <div class="ability-row ${heroSkillBtn ? 'has-hero' : ''}">${abilityButtons}${heroSkillBtn}</div>
+      <div class="cmd-grid nine-cols">${unitButtons}</div>
+      <div class="ability-row ${heroSkillBtn ? 'has-hero' : ''} ${celestiaBtn ? 'has-celestia' : ''}">${abilityButtons}${heroSkillBtn}${celestiaBtn}</div>
     `;
 
     deck.querySelector('#btn-select-army')?.addEventListener('click', () => {
@@ -700,6 +788,16 @@ export class HudController {
         return;
       }
       triggerHeroSkill(state, faction, this.cb.getRng());
+      this.forceRefresh();
+    });
+
+    deck.querySelector('#btn-celestia-judgment')?.addEventListener('click', () => {
+      const check = canTriggerCelestiaJudgment(state, faction);
+      if (!check.ok) {
+        this.showToast(check.reason ?? 'Juicio Solar no disponible', 'warn');
+        return;
+      }
+      triggerCelestiaJudgment(state, this.cb.getRng(), faction);
       this.forceRefresh();
     });
 
@@ -951,12 +1049,22 @@ export class HudController {
             ? ' · Peñón'
             : ' · Valle'
           : '';
+        const portraitBlock = spec.portraitId
+          ? `<div class="ins-hero-row">
+               <img class="hero-portrait-img" src="${getHeroPortraitUrl(spec.portraitId)}" alt="${spec.name}" width="44" height="44" />
+               <div class="ins-hero-meta">
+                 <div class="ins-state">IA: <em>${aiText}</em> · Bajas: <b>${u.kills}</b>${vetBonus}${elevTag}</div>
+                 ${spec.loreQuote ? `<div class="ins-quote">${spec.loreQuote}</div>` : ''}
+               </div>
+             </div>`
+          : `<div class="ins-state">IA: <em>${aiText}</em> · Bajas: <b>${u.kills}</b>${vetBonus}${elevTag}</div>`;
+
         box.innerHTML = `
           <div class="ins-header ${u.faction}">
             <strong>${u.name} ${vetStars}</strong>
             <span>${spec.stageLabel}</span>
           </div>
-          <div class="ins-state">IA: <em>${aiText}</em> · Bajas: <b>${u.kills}</b>${vetBonus}${elevTag}</div>
+          ${portraitBlock}
           <div class="ins-bars">
             <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((u.hp / u.maxHp) * 100)}%"></i></div><b>${Math.ceil(u.hp)}/${u.maxHp}</b></div>
             ${
@@ -1071,7 +1179,7 @@ export class HudController {
         box.innerHTML = `
           <div class="ins-header neutral"><strong>${v.corrupted ? 'Veta Corrupta (Esporas)' : 'Veta de Cristal Ámbar'}${surged ? ' ✦×2' : ''}</strong><span>Desierto Neutral</span></div>
           <div class="ins-state">${v.corrupted ? `Corrupción ${Math.round(v.corruptProgress)}% (Purificable)` : `Reserva: ${Math.ceil(v.amberRemaining)}/${v.amberMax}`}</div>
-          <div class="ins-desc">${surged ? 'Afloramiento rico activo: extracción y producción de esporas duplicadas.' : v.corrupted ? 'Un Purificador, Faro Solar o Purga Incendiaria puede limpiarla de nuevo.' : 'Los Zapadores extraen Ámbar; los Tejedores pueden corromperla.'}</div>
+          <div class="ins-desc">${surged ? 'Afloramiento rico activo: extracción y producción de esporas duplicadas.' : v.corrupted ? 'Un Purificador, Zecora, Twilight o Faro Solar puede limpiarla de nuevo.' : 'Los Zapadores extraen Ámbar; los Tejedores pueden corromperla.'}</div>
         `;
         return;
       }
@@ -1080,7 +1188,7 @@ export class HudController {
     box.innerHTML = `
       <div class="ins-header neutral"><strong>INSPECTOR TÁCTICO</strong><span>${state.canterlotBase ? '4 Biomas · 3 Bandos' : '3 Biomas Vivos'}</span></div>
       <div class="ins-desc">
-        Toca cualquier poni, élite de Canterlot, civil, fauna, reliquia, veta o nodo para inspeccionar su IA, Rango de Veteranía y estado.
+        Toca cualquier héroe, poni, civil, fauna, reliquia, veta o nodo para ver su retrato, IA y estado.
       </div>
     `;
   }
@@ -1127,10 +1235,10 @@ export class HudController {
       <div><span>Infectados Purgados</span><b>${s.infectedSlain}</b></div>
       <div><span>Bajas del Refugio</span><b>${s.healthyLost}</b></div>
       <div><span>Mutaciones en Vivo</span><b>${s.liveMutations}</b></div>
-      <div><span>Sacrificios de Cuarentena</span><b>${s.quarantineExecutions}</b></div>
-      <div><span>Cadáveres Incinerados</span><b>${s.corpsesIncinerated}</b></div>
+      <div><span>Sacrificios / Incinerados</span><b>${s.quarantineExecutions} / ${s.corpsesIncinerated}</b></div>
       <div><span>Ámbar / Biomasa</span><b>${Math.round(s.amberHarvested)} / ${Math.round(s.biomassHarvested)}</b></div>
       <div><span>Torres / Caravanas</span><b>${s.towersBuilt} / ${s.caravansCaptured}</b></div>
+      <div><span>Diálogos / Juicio Celestia</span><b>${s.dialoguesHeard} · ${s.celestiaAwakened ? '☀ DESPERTÓ' : 'Sellada'}</b></div>
       ${canterlotRow}
     `;
 
@@ -1143,7 +1251,29 @@ export class HudController {
     });
     const body = this.el('manual-body');
 
-    if (this.manualTab === 'healthy' || this.manualTab === 'infected' || this.manualTab === 'canterlot') {
+    if (this.manualTab === 'heroes') {
+      body.innerHTML = `
+        <div class="controls-doc" style="margin-bottom:10px;">
+          <div><strong>★ Elenco Canónico — Equestria Infection AU (10 Héroes Jugables + Princesa Celestia):</strong> Al cruzarse ex-amigas en el frente estallan diálogos trágicos únicos con retratos en pixel art crudo (vendas, cicatrices, gafas rajadas y máscaras de peste).</div>
+        </div>
+        <div class="manual-grid">${CANONICAL_CAST.map((c) => {
+          const u = c.unitKind ? UNIT_SPECS[c.unitKind] : null;
+          const portraitSrc = getHeroPortraitUrl(c.id);
+          const statsLine = u
+            ? `HP ${u.maxHp} · Daño ${u.attackDamage} · Arm ${u.armor} · Fase ${u.unlockPhase} · ${c.skillName}`
+            : `Evento Mundial · Fase IV / Asedio Crítico · ${c.skillName}`;
+          return `<div class="hero-codex-card ${c.faction}">
+            <img class="hero-portrait-img" src="${portraitSrc}" alt="${c.name}" width="54" height="54" />
+            <div class="hero-codex-info">
+              <div class="mc-head"><strong>${c.name}</strong><span>${c.factionLabel}</span></div>
+              <div class="mc-stats" style="color:#d6a44e;margin-bottom:3px;">${c.title}</div>
+              <p style="margin:0;font-size:11.5px;line-height:1.35;">${c.bio}</p>
+              <div class="hero-codex-quote">${c.quote}</div>
+              <div class="mc-stats">${statsLine}</div>
+            </div>
+          </div>`;
+        }).join('')}</div>`;
+    } else if (this.manualTab === 'healthy' || this.manualTab === 'infected' || this.manualTab === 'canterlot') {
       const list =
         this.manualTab === 'canterlot'
           ? CANTERLOT_UNIT_ORDER
@@ -1159,10 +1289,16 @@ export class HudController {
       body.innerHTML = `${intro}<div class="manual-grid">${list
         .map((k) => {
           const u = UNIT_SPECS[k];
-          return `<div class="manual-card">
-            <div class="mc-head"><strong>${u.name}</strong><span>${u.stageLabel}</span></div>
-            <p>${u.description}</p>
-            <div class="mc-stats">HP ${u.maxHp} · Daño ${u.attackDamage} · Arm ${u.armor} · Fase ${u.unlockPhase}</div>
+          const pImg = u.portraitId
+            ? `<img class="hero-portrait-img" src="${getHeroPortraitUrl(u.portraitId)}" alt="${u.name}" width="44" height="44" />`
+            : '';
+          return `<div class="manual-card" style="${pImg ? 'display:flex;gap:8px;align-items:flex-start;' : ''}">
+            ${pImg}
+            <div style="flex:1;min-width:0;">
+              <div class="mc-head"><strong>${u.isHero ? '★ ' : ''}${u.name}</strong><span>${u.stageLabel}</span></div>
+              <p>${u.description}</p>
+              <div class="mc-stats">HP ${u.maxHp} · Daño ${u.attackDamage} · Arm ${u.armor} · Fase ${u.unlockPhase}</div>
+            </div>
           </div>`;
         })
         .join('')}</div>`;
@@ -1187,21 +1323,22 @@ export class HudController {
     } else if (this.manualTab === 'changelog') {
       body.innerHTML = `
         <div class="controls-doc">
-          <div><strong>⚜ v0.2 · LA AGUJA SELLADA (3.ª Facción, Peñón 2.5D y Ecología):</strong></div>
-          <div><strong>⛰ Peñón de Canterlot 2.5D (Mapa de 3 Bandos · 4400px):</strong> Nueva montaña central elevada con <strong>una única rampa de piedra</strong> hacia la cima. Las tropas terrestres deben combatir por el cuello de botella; las unidades aéreas cruzan libremente.</div>
-          <div><strong>⚜ Los Remanentes de Canterlot (6 Élites + 3 Decretos Reales):</strong> Límite de solo 9 unidades con calidad inmensa —<em>Alabardero Solar, Tirador de Bóveda, Serafín Real, Custodio Relicario, Centinela de Mármol y Comandante de la Aguja</em> (con técnica <code>[R] Juicio de la Aguja</code>)— y Decretos <code>[Q] Sello de la Puerta</code>, <code>[W] Salva de Obeliscos</code> y <code>[E] Despliegue de la Aguja</code>.</div>
-          <div><strong>🏛 Infraestructura Heredada del Día 0:</strong> Canterlot jamás levanta fortificaciones nuevas; solo mantiene/sobrecarga su Puerta Real, Obelisco Solar y Bóveda Relicario, o desciende al valle a despertar <strong>2 Obeliscos del Desierto</strong> enterrados.</div>
-          <div><strong>⚖ Diplomacia Viva (Canterlot ↔ Refugio):</strong> Empieza <em>Neutral</em> y evoluciona sola hacia <em>Tregua</em> (al purgar Plaga cerca del Refugio) o <em>Hostil</em> (al invadir el Peñón o dispararse), con control directo si juegas como Canterlot.</div>
-          <div><strong>🦂 Ecología de Fauna del Desierto Reparada:</strong> Escorpiones de Ámbar, Escarabajos y Buitres ahora mantienen cuotas independientes por especie y repueblan madrigueras tranquilas cuando mueren defendiendo su territorio.</div>
+          <div><strong>★ v0.3 · ROSTROS DE CENIZA (Elenco Canónico, Retratos Crudos, Diálogos y Eventos):</strong></div>
+          <div><strong>⚔ 10 Héroes Canónicos Jugables con Sprites y Técnicas <code>[R]</code> Propias:</strong> <em>Applejack</em>, <em>Rainbow Dash</em> y <em>Zecora</em> (Refugio) · <em>Shining Armor</em>, <em>Princesa Cadance</em>, <em>Twilight Sparkle</em> y <em>Princesa Luna</em> (Canterlot) · <em>Fluttershy (Madre Polilla)</em>, <em>Pinkie Pie (Heraldo Histérico)</em> y <em>Rarity (Tejedora de Cristal Corrupto)</em> (La Plaga).</div>
+          <div><strong>🖼 Retratos Pixel Art Crudos (36×36 HD):</strong> Vendas ensangrentadas, cicatrices, gafas rajadas, aros de bronce, yelmos quebrados, velos de peste dorados y rostros fracturados por cristal — visibles en diálogos, Inspector y el nuevo Grimorio de Héroes.</div>
+          <div><strong>💬 Diálogos Trágicos en Batalla:</strong> Más de 20 encuentros reactivos al cruzarse ex-amigas (que incluso cambian según si Canterlot y el Refugio están en Tregua o en guerra) y últimas palabras al caer un héroe.</div>
+          <div><strong>☾ Eventos Nocturnos de Luna y ☀ Despertar de Celestia (<code>[T] Juicio Solar</code>):</strong> Cada noche alterna entre <em>Vigilia Lunar</em> (eclipse plateado que potencia a Luna y Canterlot) y <em>Marea de Pesadilla</em>; en Fase IV o asedio crítico, <strong>Princesa Celestia</strong> rasga el cielo con un pilar solar dorado antiguo que barre y purga el valle entero.</div>
           <hr style="border:0;border-top:1px solid #352a28;margin:4px 0;" />
-          <div><strong>v0.1 · CENIZA Y HIERRO:</strong> Veteranía individual (★–★★★), técnicas activas <code>[R]</code> de Héroes Ápex, Caravanas de Canterlot, Afloramientos de Ámbar ×2 y Torres Nivel II rediseñadas.</div>
+          <div><strong>v0.2.1 · PULIDO PICTÓRICO:</strong> Auditoría visual panorámica completa: élites firmemente apoyados sobre las losas del Peñón con sombras de contacto, cielo Bayer sin líneas de cremallera, transiciones suaves de bioma y props anclados.</div>
+          <div><strong>v0.2 · LA AGUJA SELLADA:</strong> 3.ª facción de Canterlot, montaña elevada 2.5D con rampa única, infraestructura heredada, diplomacia viva y ecología repobladora de escorpiones/fauna.</div>
+          <div><strong>v0.1 · CENIZA Y HIERRO:</strong> Veteranía individual (★–★★★), técnicas <code>[R]</code>, Caravanas de Canterlot, Afloramientos de Ámbar ×2 y Torres Nivel II.</div>
         </div>`;
     } else {
       body.innerHTML = `
         <div class="controls-doc">
-          <div><strong>Controles Móvil (Táctil):</strong> Arrastra con un dedo el mapa o el minimapa · Toque corto selecciona/inspecciona ponis, Reliquias y Nodos · Usa <code>Selec. Ejército / Élite</code> + <code>Orden Táctil</code> o mantén pulsado ~0.4 s (arriba del Peñón o en el valle) para ordenar Mover/Atacar/Feromona · Usa <code>F4 · AGUJA</code> para saltar a la montaña.</div>
-          <div><strong>Controles PC:</strong> <code>WASD</code> / <code>← →</code> / botón central · <code>F1/F2/F3/F4</code> Biomas y Aguja · <code>Z</code> o Rueda Zoom <code>1×/2×</code> · <code>Espacio</code> Pausa Táctica · <code>1–8</code> Tropas (o <code>1–5</code> Torres / <code>1</code> Restaurar Legado) · <code>Q/W/E</code> Habilidades/Decretos · <code>R</code> Técnica de Héroe Ápex · <code>X</code> Sacrificio de Cuarentena.</div>
-          <div><strong>Sinergias Tácticas Clave:</strong> <strong>Guardias</strong> en <code>Mantener</code> ganan Muro de Escudos (+5 Armadura y -40% explosivo) · <strong>Purificadores, Faros y Obeliscos de Canterlot</strong> <em>cauterizan</em> Hinchados impidiendo que exploten · <strong>Custodios Relicario</strong> sanan y aceleran (+30%) a los élites de Canterlot · De noche, la <strong>Luz</strong> anula el bono nocturno de la Plaga.</div>
+          <div><strong>Controles Móvil (Táctil):</strong> Arrastra con un dedo el mapa o el minimapa · Toque corto selecciona/inspecciona héroes, ponis, Reliquias y Nodos · Usa <code>Selec. Ejército / Élite</code> + <code>Orden Táctil</code> o mantén pulsado ~0.4 s para ordenar Mover/Atacar/Feromona · Usa <code>F4 · AGUJA</code> para saltar a la montaña.</div>
+          <div><strong>Controles PC:</strong> <code>WASD</code> / <code>← →</code> / botón central · <code>F1/F2/F3/F4</code> Biomas y Aguja · <code>Z</code> o Rueda Zoom <code>1×/2×</code> · <code>Espacio</code> Pausa Táctica · <code>1–9</code> Tropas y Héroes (o <code>1–5</code> Torres / <code>1</code> Restaurar Legado) · <code>Q/W/E</code> Habilidades/Decretos · <code>R</code> Técnica de Héroe · <code>T</code> Juicio Solar de Celestia (Fase IV) · <code>X</code> Sacrificio de Cuarentena.</div>
+          <div><strong>Sinergias de Héroes v0.3:</strong> <strong>Cadance</strong> cura también al Refugio si no son hostiles (sube Confianza hacia Tregua) · <strong>Twilight</strong> y <strong>Zecora</strong> limpian vetas corruptas · <strong>Princesa Luna</strong> domina la noche y la <em>Vigilia Lunar</em> (+22% vel, +18% daño) · <strong>Applejack</strong> y <strong>Shining Armor</strong> barren hasta 2 enemigos extra en cuerpo a cuerpo.</div>
         </div>`;
     }
   }

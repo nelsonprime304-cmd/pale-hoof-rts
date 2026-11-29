@@ -91,6 +91,23 @@
           </section>
         </header>
 
+        <div id="dialogue-banner" class="dialogue-banner hidden" role="status" aria-live="polite">
+          <div class="dlg-portrait-wrap speaker">
+            <img id="dlg-speaker-img" class="hero-portrait-img" alt="" width="48" height="48" />
+          </div>
+          <div class="dlg-body">
+            <div class="dlg-meta">
+              <strong id="dlg-speaker-name"></strong>
+              <span id="dlg-speaker-title"></span>
+            </div>
+            <p id="dlg-text"></p>
+          </div>
+          <div id="dlg-listener-wrap" class="dlg-portrait-wrap listener hidden">
+            <img id="dlg-listener-img" class="hero-portrait-img" alt="" width="40" height="40" />
+          </div>
+          <button id="btn-dismiss-dialogue" class="dlg-close" title="Cerrar diálogo">✕</button>
+        </div>
+
         <div id="hud-toast" class="hud-toast hidden"></div>
 
         <!-- BOTTOM COMMAND DOCK -->
@@ -122,7 +139,7 @@
       <!-- GOTHIC TITLE & SKIRMISH SETUP OVERLAY (over live panorama!) -->
       <section id="title-screen" class="overlay-screen">
         <div class="title-card">
-          <div class="title-crest">v0.2.1 · LA AGUJA SELLADA · REGISTRO DE CUARENTENA</div>
+          <div class="title-crest">v0.3 · ROSTROS DE CENIZA · REGISTRO DE CUARENTENA</div>
           <h1>PALE HOOF</h1>
           <div class="title-sub">LAST QUARANTINE · TOWER VS TOWER RTS</div>
 
@@ -168,7 +185,7 @@
 
           <div class="title-actions">
             <button id="btn-launch-game" class="primary-gothic-btn">INICIAR ASALTO DE CUARENTENA</button>
-            <button id="btn-title-manual" class="secondary-gothic-btn">GRIMORIO Y CONTROLES</button>
+            <button id="btn-title-manual" class="secondary-gothic-btn">GRIMORIO Y HÉROES</button>
           </div>
         </div>
       </section>
@@ -211,16 +228,17 @@
       <section id="manual-modal" class="overlay-screen hidden">
         <div class="modal-card wide">
           <div class="manual-header">
-            <h2>GRIMORIO DE CUARENTENA · ARCHIVO DE CAMPO</h2>
+            <h2>GRIMORIO DE CUARENTENA · ROSTROS DE CENIZA</h2>
             <button id="btn-close-manual" class="bar-btn">CERRAR [✕]</button>
           </div>
           <div class="manual-tabs">
-            <button class="choice-btn active" data-manual-tab="healthy">PONIS SANOS</button>
+            <button class="choice-btn active" data-manual-tab="heroes">★ HÉROES (11)</button>
+            <button class="choice-btn" data-manual-tab="healthy">REFUGIO</button>
             <button class="choice-btn" data-manual-tab="infected">PLAGA (II–V)</button>
             <button class="choice-btn canterlot-choice" data-manual-tab="canterlot">⚜ CANTERLOT</button>
-            <button class="choice-btn" data-manual-tab="towers">TORRES Y LEGADO</button>
+            <button class="choice-btn" data-manual-tab="towers">TORRES</button>
             <button class="choice-btn" data-manual-tab="controls">CONTROLES</button>
-            <button class="choice-btn" data-manual-tab="changelog">NOVEDADES v0.2</button>
+            <button class="choice-btn" data-manual-tab="changelog">v0.3</button>
           </div>
           <div id="manual-body" class="manual-body"></div>
         </div>

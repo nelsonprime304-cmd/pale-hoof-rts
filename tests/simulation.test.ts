@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   BIOME_REFUGIO_END,
   BUNKER_X,
+  CANTERLOT_UNIT_ORDER,
   CANTERLOT_WORLD_WIDTH,
+  HEALTHY_UNIT_ORDER,
+  INFECTED_UNIT_ORDER,
   RAMP_FOOT_X,
   getBiomeAt,
 } from '../src/core/constants';
@@ -11,16 +14,19 @@ import { SeededRng } from '../src/core/rng';
 import { createInitialWorldState, spawnUnit } from '../src/core/state';
 import {
   canConstructTower,
+  canTriggerCelestiaJudgment,
   changeCanterlotDiplomacy,
   constructTower,
   issueRightClickOrder,
   trainUnit,
   triggerAbility,
+  triggerCelestiaJudgment,
   triggerHeroSkill,
   upgradeTower,
 } from '../src/sim/commands';
 import { damageUnit } from '../src/sim/combat';
 import { executeQuarantineSacrifice } from '../src/sim/contagion';
+import { CANONICAL_CAST } from '../src/sim/dialogue';
 import { stepSimulation } from '../src/sim/simulation';
 
 function advanceSeconds(
@@ -653,5 +659,220 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
       expect(Number.isFinite(u.x)).toBe(true);
       expect(Number.isFinite(u.hp)).toBe(true);
     }
+  });
+
+  it('v0.3: provides symmetrical 9-unit decks across all 3 factions and 11 canonical cast entries with bespoke hero [R] skills & passives', () => {
+    expect(HEALTHY_UNIT_ORDER.length).toBe(9);
+    expect(INFECTED_UNIT_ORDER.length).toBe(9);
+    expect(CANTERLOT_UNIT_ORDER.length).toBe(9);
+    expect(CANONICAL_CAST.length).toBe(11);
+
+    const state = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'total_collapse',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3030,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+    state.outbreakPhase = 4;
+    state.healthyEco.primary = 2000;
+    state.healthyEco.secondary = 800;
+    state.infectedEco.primary = 2000;
+    state.infectedEco.secondary = 800;
+    state.canterlotEco.primary = 2000;
+    state.canterlotEco.secondary = 800;
+
+    // Train & test Applejack [R] Coz del Huerto
+    const aj = spawnUnit(state, 'hero_applejack', 1500, rng, { stance: 'hold' });
+    aj.selected = true;
+    const targetInf = spawnUnit(state, 'ripper', 1560, rng, { alerted: true, stance: 'hold' });
+    const prevRipperHp = targetInf.hp;
+    expect(triggerHeroSkill(state, 'healthy', rng)).toBe(true);
+    expect(aj.heroSkillCooldown).toBeGreaterThanOrEqual(20);
+    expect(targetInf.hp).toBeLessThan(prevRipperHp);
+
+    // Test Pinkie Pie [R] Fiesta de Sangre
+    const pinkie = spawnUnit(state, 'apex_pinkie', 1620, rng, { alerted: true, stance: 'hold' });
+    pinkie.selected = true;
+    const prevAjHp = aj.hp;
+    expect(triggerHeroSkill(state, 'infected', rng)).toBe(true);
+    expect(pinkie.heroSkillCooldown).toBeGreaterThanOrEqual(20);
+    expect(pinkie.frenzyTimer).toBeGreaterThan(2);
+    expect(aj.hp).toBeLessThan(prevAjHp);
+
+    // Test Shining Armor [R] Égida de Canterlot (shield + haste)
+    const shining = spawnUnit(state, 'hero_shining', 1520, rng, { elevation: 'valley', stance: 'hold' });
+    shining.selected = true;
+    expect(triggerHeroSkill(state, 'canterlot', rng)).toBe(true);
+    expect(shining.hasteTimer).toBeGreaterThan(2);
+    expect(shining.heroSkillCooldown).toBeGreaterThanOrEqual(20);
+    shining.selected = false;
+
+    // Test Princess Cadance [R] Cántico del Relicario (heals Refugio ally & boosts diplomacy trust!)
+    const cadance = spawnUnit(state, 'hero_cadance', 1510, rng, { elevation: 'valley', stance: 'hold' });
+    cadance.selected = true;
+    aj.hp = 120;
+    aj.viralLoad = 70;
+    const prevTrust = state.diplomacy.canterlotRefugioTrust;
+    expect(triggerHeroSkill(state, 'canterlot', rng)).toBe(true);
+    expect(aj.hp).toBeGreaterThan(180);
+    expect(aj.viralLoad).toBeLessThan(40);
+    expect(state.diplomacy.canterlotRefugioTrust).toBeGreaterThan(prevTrust);
+    cadance.selected = false;
+
+    // Test Twilight Sparkle [R] Purga de la Archivista (cleanses corrupted vein & purges viral load!)
+    const vein = state.veins[0]!;
+    vein.corrupted = true;
+    const twilight = spawnUnit(state, 'hero_twilight', vein.x - 40, rng, { elevation: 'valley', stance: 'hold' });
+    twilight.selected = true;
+    expect(triggerHeroSkill(state, 'canterlot', rng)).toBe(true);
+    expect(vein.corrupted).toBe(false);
+    expect(twilight.heroSkillCooldown).toBeGreaterThanOrEqual(20);
+  });
+
+  it('v0.3: triggers reactive ex-friend battlefield dialogues, diplomacy-dependent branches, and fallen hero last words', () => {
+    // 1. Applejack vs Fluttershy tragic 2-beat encounter
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3131,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+    state.dialogueCooldown = 0;
+    state.dialogueScanTimer = 0;
+
+    const aj = spawnUnit(state, 'hero_applejack', 1500, rng, { stance: 'hold' });
+    spawnUnit(state, 'apex_moth', 1600, rng, { alerted: true, stance: 'hold' });
+    advanceSeconds(state, rng, 0.5);
+
+    expect(state.activeDialogue).not.toBeNull();
+    expect(state.activeDialogue!.speakerId).toBe('applejack');
+    expect(state.activeDialogue!.listenerId).toBe('fluttershy');
+    expect(state.dialogueQueue.length).toBe(1);
+    expect(state.dialogueQueue[0]!.speakerId).toBe('fluttershy');
+
+    // 2. Twilight <-> Applejack Peaceful vs Hostile diplomacy branch
+    const statePeace = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3132,
+    });
+    const rngP = new SeededRng(statePeace.seed);
+    statePeace.units = [];
+    statePeace.dialogueCooldown = 0;
+    statePeace.dialogueScanTimer = 0;
+    spawnUnit(statePeace, 'hero_twilight', 1500, rngP, { elevation: 'valley', stance: 'hold' });
+    spawnUnit(statePeace, 'hero_applejack', 1560, rngP, { elevation: 'valley', stance: 'hold' });
+    advanceSeconds(statePeace, rngP, 0.5);
+    expect(statePeace.triggeredDialogues).toContain('enc_twi_aj_peace');
+
+    const stateWar = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3133,
+    });
+    const rngW = new SeededRng(stateWar.seed);
+    stateWar.units = [];
+    stateWar.dialogueCooldown = 0;
+    stateWar.dialogueScanTimer = 0;
+    changeCanterlotDiplomacy(stateWar, 'hostile');
+    spawnUnit(stateWar, 'hero_twilight', 1500, rngW, { elevation: 'valley', stance: 'hold' });
+    spawnUnit(stateWar, 'hero_applejack', 1560, rngW, { elevation: 'valley', stance: 'hold' });
+    advanceSeconds(stateWar, rngW, 0.5);
+    expect(stateWar.triggeredDialogues).toContain('enc_twi_aj_hostile');
+
+    // 3. Fallen hero tragic last words
+    state.activeDialogue = null;
+    state.dialogueQueue = [];
+    damageUnit(state, aj, 9999, 50, 0, 'infected', rng);
+    expect(state.triggeredDialogues).toContain('fall_hero_applejack');
+    const getFallDlg = () => state.activeDialogue;
+    expect(getFallDlg()?.speakerId).toBe('applejack');
+  });
+
+  it('v0.3: triggers Luna Nocturnal Events (Vigilia Lunar & Marea de Pesadilla) on nightfall and clears at dawn', () => {
+    const state = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3232,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+
+    // Advance just before dusk (dayTime 0.58 -> crosses darkness >= 0.55 on night #1 -> Vigilia Lunar!)
+    state.dayTime = 0.58;
+    state.isNight = false;
+    advanceSeconds(state, rng, 3.0);
+    expect(state.isNight).toBe(true);
+    expect(state.lunarEvent).toBe('vigilia_lunar');
+    expect(state.activeDialogue?.speakerId).toBe('luna');
+
+    // Advance past dawn -> lunarEvent resets cleanly to 'none'
+    state.dayTime = 0.05;
+    advanceSeconds(state, rng, 1.0);
+    expect(state.isNight).toBe(false);
+    expect(state.lunarEvent).toBe('none');
+
+    // Night #2 alternates to Marea de Pesadilla!
+    state.dayTime = 0.58;
+    advanceSeconds(state, rng, 3.0);
+    expect(state.isNight).toBe(true);
+    expect(state.lunarEvent).toBe('marea_pesadilla');
+  });
+
+  it('v0.3: unlocks Princess Celestia Solar Judgment in Phase IV / base crisis, sweeps valley burning mycelium & healing allies once per match', () => {
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3333,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+
+    // Locked during peaceful Phase I
+    expect(canTriggerCelestiaJudgment(state, 'healthy').ok).toBe(false);
+
+    // Unlock via Phase IV
+    state.outbreakPhase = 4;
+    expect(canTriggerCelestiaJudgment(state, 'healthy').ok).toBe(true);
+
+    // Plant Infected enemy, wounded sick Refugio ally, corrupted vein, and mycelium across beam path
+    const inf = spawnUnit(state, 'ripper', 1900, rng, { alerted: true, stance: 'hold' });
+    const ally = spawnUnit(state, 'guard', 1430, rng, { stance: 'hold' });
+    ally.hp = 60;
+    ally.viralLoad = 75;
+    state.veins[0]!.corrupted = true;
+    const prevInfHp = inf.hp;
+
+    expect(triggerCelestiaJudgment(state, rng, 'healthy')).toBe(true);
+    expect(state.celestiaEvent.active).toBe(true);
+    expect(state.celestiaEvent.triggered).toBe(true);
+    expect(state.stats.celestiaAwakened).toBe(true);
+    expect(state.activeDialogue?.speakerId).toBe('celestia');
+
+    // Cannot trigger a second time in the same match
+    expect(canTriggerCelestiaJudgment(state, 'healthy').ok).toBe(false);
+    expect(triggerCelestiaJudgment(state, rng, 'healthy')).toBe(false);
+
+    // Let the 7.5s Solar Cathedral Pillar sweep across the valley
+    advanceSeconds(state, rng, 8.0);
+    expect(state.celestiaEvent.active).toBe(false);
+    expect(inf.hp).toBeLessThan(prevInfHp);
+    expect(ally.hp).toBeGreaterThan(100);
+    expect(ally.viralLoad).toBeLessThan(40);
+    expect(state.veins[0]!.corrupted).toBe(false);
   });
 });

@@ -209,7 +209,10 @@ export class GameRenderer {
     // 9. Bayer 4x4 Ordered-Dithered Night Darkness + Desert Weather
     this.lighting.renderAtmosphere(ctx, state, camX, effectiveViewW);
 
-    // 10. Post-Darkness Emissive Pass: Solar Beams, Gold Lances, Fire, Sparks & Glowing Eyes
+    // 10. Post-Darkness Emissive Pass: Celestia Pillar of Judgment, Solar Beams, Gold Lances, Fire, Sparks & Glowing Eyes
+    if (state.celestiaEvent.active) {
+      drawCelestiaJudgmentPillar(ctx, state, camX, effectiveViewW);
+    }
     drawProjectiles(ctx, state, camX, effectiveViewW, true);
     drawParticles(ctx, state, camX, effectiveViewW, true);
     if (state.darkness > 0.35) {
@@ -545,6 +548,14 @@ export class GameRenderer {
       ctx.strokeRect(mx - r, Math.round(h / 2) - r, r * 2, r * 2);
     }
 
+    if (state.celestiaEvent.active) {
+      const bx = Math.round((state.celestiaEvent.beamX / ww) * w);
+      ctx.fillStyle = 'rgba(237, 213, 156, 0.55)';
+      ctx.fillRect(bx - 5, 2, 10, h - 4);
+      ctx.fillStyle = PAL.goldPale;
+      ctx.fillRect(bx - 2, 2, 4, h - 4);
+    }
+
     if (state.darkness > 0.2) {
       ctx.fillStyle = `rgba(11, 8, 12, ${(state.darkness * 0.35).toFixed(2)})`;
       ctx.fillRect(0, 0, w, h);
@@ -557,6 +568,48 @@ export class GameRenderer {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(vx + 0.5, 1.5, vw - 1, h - 3);
   }
+}
+
+function drawCelestiaJudgmentPillar(
+  ctx: CanvasRenderingContext2D,
+  state: WorldState,
+  camX: number,
+  viewW: number,
+): void {
+  const sx = Math.round(state.celestiaEvent.beamX - camX);
+  if (sx < -160 || sx > viewW + 160) return;
+
+  const env = Math.sin(
+    Math.max(0, Math.min(1, state.celestiaEvent.timer / Math.max(0.1, state.celestiaEvent.duration))) * Math.PI,
+  );
+  const pulse = Math.round(Math.sin(state.time * 24) * 3);
+  const outerW = Math.round((68 + pulse) * (0.45 + env * 0.55));
+  const midW = Math.round((38 + pulse * 0.6) * (0.45 + env * 0.55));
+  const coreW = Math.max(6, Math.round(14 * (0.45 + env * 0.55)));
+  const groundY = ROAD_TOP_Y + 26;
+
+  // Monumental gothic antique-gold & bone-parchment cathedral column (ZERO neon!)
+  ctx.fillStyle = `rgba(156, 109, 39, ${(0.18 * env).toFixed(3)})`;
+  ctx.fillRect(sx - outerW, 0, outerW * 2, groundY + 12);
+
+  ctx.fillStyle = `rgba(214, 164, 78, ${(0.28 * env).toFixed(3)})`;
+  ctx.fillRect(sx - midW, 0, midW * 2, groundY + 6);
+
+  ctx.fillStyle = `rgba(237, 213, 156, ${(0.52 * env).toFixed(3)})`;
+  ctx.fillRect(sx - coreW, 0, coreW * 2, groundY + 2);
+
+  // Pixel-stepped vertical ash-gold flares along the pillar edges
+  for (let row = 8; row < groundY; row += 14) {
+    const jitter = Math.round(Math.sin(state.time * 18 + row * 0.3) * 4);
+    px(ctx, sx - midW - 2 + jitter, row, PAL.goldBright, 2, 6);
+    px(ctx, sx + midW + jitter, row + 4, PAL.goldBright, 2, 6);
+  }
+
+  // Blazing antique-gold ground impact seal & scorching concentric ellipse
+  pEllipse(ctx, sx, groundY, outerW + 16, 12, `rgba(156, 109, 39, ${(0.34 * env).toFixed(3)})`);
+  pEllipse(ctx, sx, groundY, midW + 6, 8, `rgba(214, 164, 78, ${(0.48 * env).toFixed(3)})`);
+  pEllipse(ctx, sx, groundY, coreW + 6, 5, PAL.goldPale);
+  px(ctx, sx - coreW, groundY - 2, PAL.parchment, coreW * 2, 3);
 }
 
 function drawZoneEffects(

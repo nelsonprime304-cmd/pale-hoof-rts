@@ -1422,3 +1422,298 @@ body.in-game #stage-wrap {
   }
 }
 
+/* ==================== v0.3 ROSTROS DE CENIZA: PORTRAITS, DIALOGUE & 9-UNIT ROSTER ==================== */
+.cmd-grid.nine-cols {
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+}
+
+.ability-row.has-celestia {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ability-row.has-hero.has-celestia {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.cmd-btn.ability-btn.celestia-btn {
+  background: linear-gradient(180deg, #4b3516, #26190c);
+  border-color: var(--gold-bright);
+  color: var(--parchment);
+}
+
+.cmd-btn.ability-btn.celestia-btn .cost {
+  color: var(--gold-bright);
+  font-weight: 700;
+}
+
+.manual-tabs {
+  grid-template-columns: repeat(7, 1fr);
+}
+
+.hero-portrait-img {
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  border: 1px solid var(--iron-edge);
+  background: var(--obsidian);
+  flex-shrink: 0;
+}
+
+/* Non-blocking Gothic Battlefield Dialogue Banner */
+.dialogue-banner {
+  position: fixed;
+  top: calc(var(--top-bar-h, 64px) + 22px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(560px, 90vw);
+  padding: 6px 11px;
+  background: linear-gradient(180deg, rgba(20, 14, 15, 0.95), rgba(11, 8, 9, 0.96));
+  border: 2px solid var(--iron-edge);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.8), inset 0 0 0 1px #2f2321;
+}
+
+.dialogue-banner.tone-horror {
+  border-color: var(--blood-mid);
+  background: linear-gradient(180deg, rgba(32, 12, 15, 0.96), rgba(14, 7, 9, 0.97));
+}
+
+.dialogue-banner.tone-solemn {
+  border-color: var(--gold-mid);
+}
+
+.dialogue-banner.tone-celestial {
+  border-color: var(--gold-bright);
+  background: linear-gradient(180deg, rgba(44, 31, 16, 0.97), rgba(19, 13, 9, 0.97));
+}
+
+.dlg-portrait-wrap {
+  flex-shrink: 0;
+  border: 1px solid var(--iron-edge);
+  padding: 1px;
+  background: var(--ink);
+}
+
+.dlg-portrait-wrap.speaker.healthy {
+  border-color: var(--tallow);
+}
+
+.dlg-portrait-wrap.speaker.canterlot {
+  border-color: var(--gold-bright);
+}
+
+.dlg-portrait-wrap.speaker.infected {
+  border-color: var(--blood-bright);
+}
+
+.dlg-portrait-wrap.listener {
+  opacity: 0.62;
+  filter: saturate(0.75);
+}
+
+.dlg-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.dlg-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  margin-bottom: 3px;
+}
+
+.dlg-meta strong {
+  color: var(--parchment);
+  text-transform: uppercase;
+}
+
+.dlg-meta span {
+  color: var(--tallow);
+  font-size: 9.5px;
+}
+
+.dialogue-banner.tone-horror .dlg-meta strong {
+  color: #e66767;
+}
+
+.dialogue-banner.tone-celestial .dlg-meta strong {
+  color: var(--gold-bright);
+}
+
+.dlg-body p {
+  margin: 0;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-style: italic;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--bone);
+}
+
+.dlg-close {
+  pointer-events: auto;
+  align-self: flex-start;
+  background: var(--iron-dark);
+  border: 1px solid var(--iron-edge);
+  color: var(--ash);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  padding: 2px 5px;
+  cursor: pointer;
+}
+
+.dlg-close:hover {
+  color: var(--parchment);
+  border-color: var(--tallow);
+}
+
+/* Inspector Portrait Strip */
+.ins-hero-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-bottom: 3px;
+}
+
+.ins-hero-row .hero-portrait-img {
+  width: 44px;
+  height: 44px;
+}
+
+.ins-hero-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.ins-quote {
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: 9.5px;
+  color: #bba98d;
+  line-height: 1.25;
+  margin-top: 2px;
+}
+
+/* Grimorio Heroes Codex Cards */
+.hero-codex-card {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: rgba(11, 8, 9, 0.85);
+  border: 1px solid #3f312e;
+  padding: 9px 10px;
+}
+
+.hero-codex-card.healthy {
+  border-left: 3px solid var(--tallow);
+}
+
+.hero-codex-card.canterlot {
+  border-left: 3px solid var(--gold-bright);
+}
+
+.hero-codex-card.infected {
+  border-left: 3px solid var(--blood-bright);
+}
+
+.hero-codex-card .hero-portrait-img {
+  width: 54px;
+  height: 54px;
+}
+
+.hero-codex-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.hero-codex-quote {
+  font-style: italic;
+  color: #cbb99d;
+  font-size: 11px;
+  margin: 4px 0;
+}
+
+@media (max-width: 960px) and (orientation: portrait) {
+  .cmd-grid.nine-cols {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .ability-row.has-hero,
+  .ability-row.has-celestia,
+  .ability-row.has-hero.has-celestia {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .manual-tabs {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .dialogue-banner {
+    top: calc(var(--top-bar-h, 64px) + 4px);
+    padding: 5px 8px;
+    gap: 7px;
+    width: min(370px, 95vw);
+  }
+
+  .dlg-portrait-wrap.speaker .hero-portrait-img {
+    width: 36px;
+    height: 36px;
+  }
+
+  .dlg-portrait-wrap.listener .hero-portrait-img {
+    width: 30px;
+    height: 30px;
+  }
+
+  .dlg-meta {
+    font-size: 9.5px;
+    margin-bottom: 2px;
+  }
+
+  .dlg-body p {
+    font-size: 11px;
+    line-height: 1.25;
+  }
+}
+
+@media (max-width: 960px) and (orientation: landscape) {
+  .cmd-grid.nine-cols {
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .dialogue-banner {
+    top: calc(var(--top-bar-h, 48px) + 2px);
+    padding: 3px 7px;
+    gap: 6px;
+    width: min(460px, 84vw);
+  }
+
+  .dlg-portrait-wrap.speaker .hero-portrait-img {
+    width: 28px;
+    height: 28px;
+  }
+
+  .dlg-portrait-wrap.listener {
+    display: none !important;
+  }
+
+  .dlg-meta {
+    font-size: 8.5px;
+    margin-bottom: 1px;
+  }
+
+  .dlg-body p {
+    font-size: 9.5px;
+    line-height: 1.18;
+  }
+}
+
+

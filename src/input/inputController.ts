@@ -32,6 +32,7 @@ import {
   selectUnitsInRect,
   trainUnit,
   triggerAbility,
+  triggerCelestiaJudgment,
   triggerHeroSkill,
 } from '../sim/commands';
 import { executeQuarantineSacrifice } from '../sim/contagion';
@@ -53,7 +54,7 @@ export interface InputCallbacks {
  * - Crisp 1x / 2x Zoom via Z or Mouse Wheel
  * - Left-click inspect (units, civilians, fauna, build nodes, veins, bases — elevation-aware!) & Box Selection
  * - Right-click / long-press contextual Move / Focus-Fire / Pheromone orders (valley & elevated mountain)
- * - Space Tactical Pause, 1..8 Unit Hotkeys, Q/W/E Abilities, R Hero Skill, F1/F2/F3/F4 Biome Jumps, X Quarantine Purge
+ * - Space Tactical Pause, 1..9 Unit Hotkeys, Q/W/E Abilities, R Hero Skill, T Celestia Judgment, F1/F2/F3/F4 Jumps, X Purge
  */
 export class InputController {
   private keys = new Set<string>();
@@ -182,7 +183,7 @@ export class InputController {
       const faction = state.playerFaction;
       if (!faction) return;
 
-      // Digit hotkeys: construct/restore tower if a Build Node is selected; otherwise train units
+      // Digit hotkeys: construct/restore tower if a Build Node is selected; otherwise train units (1..9)
       if (code.startsWith('Digit')) {
         const num = Number(code.replace('Digit', ''));
         if (state.selectedNodeId !== null) {
@@ -206,7 +207,7 @@ export class InputController {
             return;
           }
         }
-        if (num >= 1 && num <= 8) {
+        if (num >= 1 && num <= 9) {
           const order =
             faction === 'canterlot'
               ? CANTERLOT_UNIT_ORDER
@@ -248,6 +249,14 @@ export class InputController {
       // Active Apex Hero Signature Skill hotkey [R]
       if (code === 'KeyR') {
         if (triggerHeroSkill(state, faction, this.cb.getRng())) {
+          this.cb.onHudDirty();
+        }
+        return;
+      }
+
+      // Phase IV / Siege Crisis Awakening of Princess Celestia hotkey [T]
+      if (code === 'KeyT') {
+        if (triggerCelestiaJudgment(state, this.cb.getRng(), faction)) {
           this.cb.onHudDirty();
         }
         return;

@@ -140,31 +140,56 @@ export function spawnUnit(
         ? PAL.goldPale
         : PAL.bloodBright;
 
-  if (kind === 'hero_dawn') {
+  if (kind === 'hero_applejack') {
+    coat = PAL.coatWheat;
+    dark = PAL.coatWheatDark;
+    mane = PAL.tallowPale;
+    eye = PAL.bileLight;
+  } else if (kind === 'hero_dawn') {
     coat = PAL.coatSlate;
     dark = PAL.coatSlateDark;
-    mane = PAL.tallowMid;
+    mane = PAL.bloodFresh;
     eye = PAL.parchment;
   } else if (kind === 'hero_crown') {
+    coat = PAL.coatIvory;
+    dark = PAL.slateDark;
+    mane = PAL.parchment;
+    eye = PAL.tallowBright;
+  } else if (kind === 'apex_moth') {
+    coat = PAL.coatCream;
+    dark = PAL.infCoatSickDark;
+    mane = PAL.coatRose;
+    eye = PAL.sporePale;
+  } else if (kind === 'apex_pinkie') {
+    coat = PAL.coatRose;
+    dark = PAL.infCoatBruiseDark;
+    mane = PAL.royalCrimsonLight;
+    eye = PAL.bloodBright;
+  } else if (kind === 'apex_chimera') {
+    coat = PAL.coatIvory;
+    dark = PAL.fleshDark;
+    mane = PAL.coatPlumDark;
+    eye = PAL.bloodBright;
+  } else if (kind === 'hero_shining') {
+    coat = PAL.marbleLight;
+    dark = PAL.marbleMid;
+    mane = PAL.coatSlateDark;
+    eye = PAL.goldPale;
+  } else if (kind === 'hero_cadance') {
+    coat = PAL.coatRose;
+    dark = PAL.coatRoseDark;
+    mane = PAL.goldMid;
+    eye = PAL.goldPale;
+  } else if (kind === 'hero_twilight') {
     coat = PAL.coatPlum;
     dark = PAL.coatPlumDark;
     mane = PAL.ironDark;
-    eye = PAL.tallowBright;
-  } else if (kind === 'apex_moth') {
-    coat = PAL.infCoatSick;
-    dark = PAL.infCoatSickDark;
-    mane = PAL.bileLight;
-    eye = PAL.sporePale;
-  } else if (kind === 'apex_chimera') {
-    coat = PAL.fleshDark;
-    dark = PAL.bloodDry;
-    mane = PAL.boneShadow;
-    eye = PAL.bloodBright;
+    eye = PAL.goldBright;
   } else if (kind === 'spire_commander') {
-    coat = PAL.marbleLight;
-    dark = PAL.marbleMid;
-    mane = PAL.royalCrimson;
-    eye = PAL.goldPale;
+    coat = PAL.coatSlateDark;
+    dark = PAL.abyss;
+    mane = PAL.ironLight;
+    eye = PAL.bone;
   } else if (kind === 'marble_sentinel') {
     coat = PAL.marbleMid;
     dark = PAL.marbleDark;
@@ -452,6 +477,23 @@ export function createInitialWorldState(options: {
     weatherTimer: 52,
     weatherIntensity: sc.initialWeather === 'clear' ? 0 : 0.7,
 
+    activeDialogue: null,
+    dialogueQueue: [],
+    triggeredDialogues: [],
+    dialogueCooldown: 2.5,
+    dialogueScanTimer: 1.5,
+    lunarEvent: 'none',
+    lunarEventNightIndex: 0,
+    celestiaEvent: {
+      triggered: false,
+      active: false,
+      timer: 0,
+      duration: 7.5,
+      beamX: biomeRefugioEnd + 400,
+      tickTimer: 0,
+      autoTriggerTimer: 16,
+    },
+
     myceliumGrid,
     myceliumPercent: 28,
 
@@ -580,6 +622,8 @@ export function createInitialWorldState(options: {
       relicsAwakened: 0,
       maxPhaseReached: sc.startPhase,
       caravansCaptured: 0,
+      dialoguesHeard: 0,
+      celestiaAwakened: false,
     },
     settings: {
       ditherLighting: true,

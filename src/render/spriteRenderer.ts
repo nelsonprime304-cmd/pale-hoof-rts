@@ -34,8 +34,13 @@ export class PixelSpriteEngine {
     const isApex =
       u.kind === 'apex_chimera' ||
       u.kind === 'apex_moth' ||
+      u.kind === 'apex_pinkie' ||
+      u.kind === 'hero_applejack' ||
       u.kind === 'hero_crown' ||
       u.kind === 'hero_dawn' ||
+      u.kind === 'hero_shining' ||
+      u.kind === 'hero_cadance' ||
+      u.kind === 'hero_twilight' ||
       u.kind === 'spire_commander' ||
       u.kind === 'marble_sentinel';
     const isHeavy = u.kind === 'bloater' || u.kind === 'ripper' || u.faction === 'canterlot' || isApex;
@@ -106,10 +111,17 @@ export class PixelSpriteEngine {
     const inf = u.faction === 'infected';
     const isCanterlot = u.faction === 'canterlot';
     const isHero =
+      u.kind === 'hero_applejack' ||
       u.kind === 'hero_dawn' ||
       u.kind === 'hero_crown' ||
       u.kind === 'apex_moth' ||
+      u.kind === 'apex_pinkie' ||
+      u.kind === 'hero_shining' ||
+      u.kind === 'hero_cadance' ||
+      u.kind === 'hero_twilight' ||
       u.kind === 'spire_commander';
+    const hasWings = u.tribe === 'pegasus' || u.tribe === 'alicorn';
+    const hasHorn = u.tribe === 'unicorn' || u.tribe === 'alicorn';
     const scale = isHero ? 1.26 : u.kind === 'ripper' ? 1.15 : isCanterlot ? 1.12 : 1.0;
 
     // Special posture offsets for iconic infected "harmless" antics & combat animations!
@@ -131,6 +143,10 @@ export class PixelSpriteEngine {
     } else if (u.kind === 'howler') {
       headOffX = -1;
       headOffY = -5;
+    } else if (u.kind === 'apex_pinkie') {
+      // Unhinged erratic leaning gait!
+      headOffX = 3;
+      headOffY = frame % 2 === 0 ? -2 : 1;
     } else if ((u.state === 'fighting' || u.state === 'frenzy') && u.lastAttackProgress > 0.72) {
       headOffX = 4;
       bodyBob = -1;
@@ -147,15 +163,20 @@ export class PixelSpriteEngine {
     const shoulderX = cx + Math.round(5 * scale);
     const bodyY = footY - Math.round(12 * scale) + bodyBob;
 
-    // === 1. BACK WING (if winged) ===
-    if (u.tribe === 'pegasus') {
-      this.drawWing(s, cx - 1, bodyY - 2, frame, u.altitude > 6, inf, isHero, true, isCanterlot);
+    // === 1. BACK WING (if Pegasus or Alicorn) ===
+    if (hasWings) {
+      this.drawWing(s, cx - 1, bodyY - 2, frame, u.altitude > 6 || u.tribe === 'alicorn', inf, isHero, true, isCanterlot);
     }
 
     // === 2. TAIL (flowing MLP mane/tail silhouette) ===
     const tailSway = Math.round(Math.sin(u.animTime * 6 + u.animPhase) * 2);
     pLine(s, hipX - 3, bodyY, hipX - 8, bodyY + 3 + tailSway, mane, Math.round(2 * scale));
     pLine(s, hipX - 8, bodyY + 3 + tailSway, hipX - 10, bodyY + 8, dark, 2);
+    if (u.kind === 'hero_dawn') {
+      // Muted tricolor ash streak on Rainbow Dash's tail (zero neon!)
+      pLine(s, hipX - 4, bodyY + 1, hipX - 9, bodyY + 4 + tailSway, PAL.tallowBright, 1);
+      pLine(s, hipX - 5, bodyY + 2, hipX - 10, bodyY + 6 + tailSway, PAL.coatSlate, 1);
+    }
 
     // === 3. FAR-SIDE LEGS (darker shaded) ===
     const farRearX = hipX + Math.round(-swing * 4);
@@ -166,6 +187,13 @@ export class PixelSpriteEngine {
     // === 4. BARREL TORSO (curved equine chest & flank) ===
     pEllipse(s, cx, bodyY, Math.round(8 * scale), Math.round(4.4 * scale), coat);
     px(s, cx - Math.round(6 * scale), bodyY + Math.round(2 * scale), dark, Math.round(12 * scale), 2);
+    if (u.tribe === 'zebra') {
+      // Crisp charcoal-ink zebra stripes on Zecora!
+      px(s, cx - 6, bodyY - 3, PAL.ink, 2, 6);
+      px(s, cx - 2, bodyY - 4, PAL.ink, 2, 7);
+      px(s, cx + 2, bodyY - 4, PAL.ink, 2, 7);
+      px(s, cx + 6, bodyY - 3, PAL.ink, 2, 5);
+    }
     if (u.kind === 'ripper' || u.kind === 'howler') {
       px(s, cx - 4, bodyY - 1, PAL.bloodDark, 8, 4);
       px(s, cx - 3, bodyY - 1, PAL.bone, 1, 3);
@@ -188,14 +216,21 @@ export class PixelSpriteEngine {
     const nearFrontX = shoulderX + Math.round(-swing * 4.5);
     pLine(s, hipX, bodyY + 2, nearRearX, footY - 1, coat, 2);
     pLine(s, shoulderX, bodyY + 2, nearFrontX, footY - 1, coat, 2);
-    const hoofCol = isCanterlot ? PAL.goldMid : u.kind === 'ripper' ? PAL.bone : PAL.ink;
+    const hoofCol = isCanterlot
+      ? u.kind === 'spire_commander'
+        ? PAL.ironMid
+        : PAL.goldMid
+      : u.kind === 'ripper' || u.kind === 'apex_pinkie'
+        ? PAL.bone
+        : PAL.ink;
     px(s, nearRearX, footY - 1, hoofCol, 2, 2);
     px(s, nearFrontX, footY - 1, hoofCol, 2, 2);
     if (isCanterlot) {
-      px(s, nearRearX, footY - 3, PAL.goldDeep, 2, 2);
-      px(s, nearFrontX, footY - 3, PAL.goldDeep, 2, 2);
+      const greaveCol = u.kind === 'spire_commander' ? PAL.ironDark : PAL.goldDeep;
+      px(s, nearRearX, footY - 3, greaveCol, 2, 2);
+      px(s, nearFrontX, footY - 3, greaveCol, 2, 2);
     }
-    if (u.kind === 'ripper') {
+    if (u.kind === 'ripper' || u.kind === 'apex_pinkie') {
       pLine(s, nearFrontX + 1, footY - 4, nearFrontX + 5, footY - 1, PAL.bone, 1);
       px(s, nearFrontX + 5, footY - 1, PAL.bloodFresh, 2, 1);
     }
@@ -211,8 +246,11 @@ export class PixelSpriteEngine {
     px(s, neckTopX + headR - 1, neckTopY, coat, 4, 3);
     px(s, neckTopX + headR, neckTopY + 2, dark, 3, 1);
 
-    if (inf && (u.alerted || u.kind === 'ripper' || u.kind === 'howler' || u.state === 'clowning')) {
-      px(s, neckTopX + headR - 1, neckTopY + 2, PAL.bloodDry, 5, 3);
+    if (
+      inf &&
+      (u.alerted || u.kind === 'ripper' || u.kind === 'howler' || u.kind === 'apex_pinkie' || u.state === 'clowning')
+    ) {
+      px(s, neckTopX + headR - 1, neckTopY + 2, PAL.bloodDry, u.kind === 'apex_pinkie' ? 6 : 5, 3);
       px(s, neckTopX + headR, neckTopY + 2, PAL.bone, 1, 1);
       px(s, neckTopX + headR + 2, neckTopY + 2, PAL.bone, 1, 1);
       px(s, neckTopX + headR + 1, neckTopY + 4, PAL.bloodFresh, 2, 2);
@@ -232,34 +270,44 @@ export class PixelSpriteEngine {
 
     if (inf) {
       px(s, neckTopX + 2, neckTopY - 2, PAL.abyss, 3, 3);
-      px(s, neckTopX + 3, neckTopY - 1, u.alerted ? PAL.bloodBright : PAL.sporePale, 1, 1);
+      px(s, neckTopX + 3, neckTopY - 1, u.alerted || u.kind === 'apex_pinkie' ? PAL.bloodBright : PAL.sporePale, 1, 1);
       if (u.kind === 'ripper' || u.kind === 'apex_moth') {
         px(s, neckTopX, neckTopY - 3, PAL.bloodBright, 1, 1);
       }
     } else if (isCanterlot) {
-      // Dark eye lens gleaming inside gilded plague visor
       px(s, neckTopX + 2, neckTopY - 2, PAL.abyss, 3, 2);
-      px(s, neckTopX + 3, neckTopY - 2, PAL.goldPale, 1, 1);
+      px(s, neckTopX + 3, neckTopY - 2, u.kind === 'spire_commander' ? PAL.bone : PAL.goldPale, 1, 1);
     } else {
       px(s, neckTopX + 2, neckTopY - 2, u.viralLoad >= 65 ? PAL.bloodMid : PAL.parchment, 2, 3);
       px(s, neckTopX + 3, neckTopY - 1, u.viralLoad >= 65 ? PAL.ink : PAL.shadow, 1, 2);
     }
 
-    // === 7. UNICORN HORN ===
-    if (u.tribe === 'unicorn') {
+    // === 7. UNICORN / ALICORN HORN ===
+    if (hasHorn) {
       if (inf) {
         pLine(s, neckTopX + 3, neckTopY - headR, neckTopX + 7, neckTopY - headR - 5, PAL.boneShadow, 2);
         px(s, neckTopX + 6, neckTopY - headR - 4, PAL.bloodFresh, 2, 2);
         px(s, neckTopX + 8, neckTopY - headR - 6, PAL.bileLight, 1, 2);
       } else {
-        const hornCol = isCanterlot
-          ? PAL.goldPale
-          : u.kind === 'hero_crown' || u.kind === 'purifier'
-            ? PAL.tallowPale
-            : PAL.bone;
-        pLine(s, neckTopX + 3, neckTopY - headR, neckTopX + 7, neckTopY - headR - 5, hornCol, 1);
-        if (u.kind === 'purifier' || u.kind === 'hero_crown' || isCanterlot) {
-          px(s, neckTopX + 7, neckTopY - headR - 6, isCanterlot ? PAL.goldBright : PAL.tallowBright, 2, 2);
+        const hornCol =
+          u.kind === 'spire_commander'
+            ? PAL.bone
+            : isCanterlot
+              ? PAL.goldPale
+              : u.kind === 'purifier'
+                ? PAL.tallowPale
+                : PAL.bone;
+        const hornLen = u.tribe === 'alicorn' ? 7 : 5;
+        pLine(s, neckTopX + 3, neckTopY - headR, neckTopX + 3 + hornLen, neckTopY - headR - hornLen, hornCol, 1);
+        if (u.kind === 'purifier' || isCanterlot) {
+          px(
+            s,
+            neckTopX + 3 + hornLen,
+            neckTopY - headR - hornLen - 1,
+            u.kind === 'spire_commander' ? PAL.bone : isCanterlot ? PAL.goldBright : PAL.tallowBright,
+            2,
+            2,
+          );
         }
       }
     }
@@ -267,9 +315,9 @@ export class PixelSpriteEngine {
     // === 8. CLASS-SPECIFIC GEAR, ARMOR & MUTATIONS ===
     this.drawClassGear(s, cx, bodyY, neckTopX, neckTopY, headR, u);
 
-    // === 9. FRONT WING (if Pegasus) ===
-    if (u.tribe === 'pegasus') {
-      this.drawWing(s, cx + 1, bodyY - 1, frame, u.altitude > 6, inf, isHero, false, isCanterlot);
+    // === 9. FRONT WING (if Pegasus or Alicorn) ===
+    if (hasWings) {
+      this.drawWing(s, cx + 1, bodyY - 1, frame, u.altitude > 6 || u.tribe === 'alicorn', inf, isHero, false, isCanterlot);
     }
   }
 
@@ -425,53 +473,75 @@ export class PixelSpriteEngine {
         px(s, hx - 4, hy - hr - 1, PAL.abyss, 7, 3);
         break;
       }
+      case 'hero_applejack': {
+        // Dried-crimson neckerchief, bandaged flank, weathered Stetson hat & orchard iron sledge-halberd!
+        px(s, cx + 2, bodyY - 4, PAL.bloodDark, 8, 5);
+        px(s, cx + 5, bodyY - 3, PAL.bloodMid, 4, 3);
+        px(s, cx - 5, bodyY - 2, PAL.parchment, 5, 3); // Field bandage
+        px(s, cx - 3, bodyY - 1, PAL.bloodMid, 2, 1);
+        // Iconic wide Stetson hat with torn brim
+        px(s, hx - 6, hy - hr - 1, PAL.woodDark, 15, 2);
+        px(s, hx - 4, hy - hr - 4, PAL.woodMid, 10, 4);
+        px(s, hx - 3, hy - hr - 3, PAL.woodLight, 7, 2);
+        px(s, hx - 4, hy - hr - 2, PAL.rustDark, 10, 1);
+        // Heavy iron-bound orchard pole-maul
+        pLine(s, cx + 6, bodyY + 4, cx + 15, bodyY - 13, PAL.woodLight, 2);
+        px(s, cx + 12, bodyY - 16, PAL.ironMid, 6, 5);
+        px(s, cx + 14, bodyY - 15, PAL.ironLight, 3, 2);
+        break;
+      }
       case 'hero_dawn': {
+        // Rainbow Dash: crimson tattered cloak, muted tricolor ash mane, cracked aviator goggles & sky-lance!
         pLine(s, cx + 2, bodyY - 3, cx - 12, bodyY + 3, PAL.bloodDark, 3);
-        px(s, hx - 4, hy - hr - 2, PAL.ironLight, 8, 3);
-        px(s, hx - 2, hy - hr - 4, PAL.tallowBright, 3, 2);
-        pLine(s, cx + 3, bodyY, cx + 19, bodyY - 4, PAL.parchment, 2);
+        px(s, cx - 4, bodyY - 4, PAL.parchment, 5, 3); // Wing bandage
+        px(s, hx - 4, hy - hr - 2, PAL.bloodFresh, 4, 2);
+        px(s, hx, hy - hr - 3, PAL.tallowBright, 3, 2);
+        px(s, hx + 2, hy - hr - 1, PAL.ironLight, 5, 2); // Cracked goggles
+        px(s, hx + 4, hy - hr - 1, PAL.tallowPale, 2, 1);
+        pLine(s, cx + 3, bodyY, cx + 20, bodyY - 4, PAL.parchment, 2);
+        px(s, cx + 19, bodyY - 5, PAL.ironLight, 3, 2);
         break;
       }
       case 'hero_crown': {
-        px(s, cx - 8, bodyY - 4, PAL.coatPlumDark, 16, 8);
-        px(s, cx - 6, bodyY - 4, PAL.tallowMid, 12, 2);
-        px(s, hx - 2, hy - hr - 4, PAL.tallowBright, 5, 3);
-        px(s, hx - 1, hy - hr - 5, PAL.tallowPale, 1, 2);
-        px(s, hx + 1, hy - hr - 5, PAL.tallowPale, 1, 2);
+        // Zecora: weathered hemp shaman cloak, heavy brass neck rings & smoking alchemical incense staff!
+        px(s, cx - 8, bodyY - 4, PAL.woodDark, 15, 7);
+        px(s, cx - 7, bodyY - 4, PAL.woodMid, 12, 2);
+        px(s, cx + 5, bodyY - 5, PAL.goldMid, 4, 5); // Brass neck rings
+        px(s, cx + 5, bodyY - 4, PAL.goldBright, 4, 1);
+        px(s, hx - 4, hy - hr - 3, PAL.woodMid, 8, 4); // Shaman hood
+        px(s, hx - 2, hy - hr - 5, PAL.parchment, 3, 2); // Striped mohawk tuft
+        const sw = Math.round(Math.sin(u.animTime * 5) * 2);
+        pLine(s, cx + 8, bodyY + 4, cx + 14, bodyY - 14, PAL.woodLight, 2);
+        px(s, cx + 13, bodyY - 15 + sw, PAL.goldBright, 4, 4);
+        px(s, cx + 14, bodyY - 17 + sw, PAL.tallowPale, 2, 2);
         break;
       }
       // === CANTERLOT ELITE REMNANTS (Gilded Plague Masks, Marble Plate, Royal Crimson Cloaks!) ===
       case 'solar_halberdier': {
-        // Royal crimson mantle + marble-gold chestplate
         pLine(s, cx + 1, bodyY - 3, cx - 11, bodyY + 2, PAL.royalCrimson, 3);
         px(s, cx - 2, bodyY - 4, PAL.goldMid, 10, 6);
         px(s, cx + 1, bodyY - 3, PAL.marbleLight, 5, 3);
-        // Gilded helm + curved plague-doctor beak visor!
         px(s, hx - 4, hy - hr - 2, PAL.goldMid, 9, 4);
         px(s, hx + hr - 1, hy - 1, PAL.goldBright, 5, 3);
         px(s, hx + hr + 3, hy + 1, PAL.goldPale, 2, 2);
         px(s, hx - 3, hy - hr - 5, PAL.royalCrimsonLight, 4, 3);
-        // Tall blazing solar-gold halberd!
         pLine(s, cx + 7, bodyY + 5, cx + 13, bodyY - 15, PAL.goldDeep, 2);
         px(s, cx + 11, bodyY - 18, PAL.goldBright, 5, 6);
         px(s, cx + 12, bodyY - 19, PAL.goldPale, 2, 3);
         break;
       }
       case 'vault_marksman': {
-        // Imperial burgundy hood & mantle + gilded plague beak mask
         px(s, cx - 6, bodyY - 4, PAL.royalCrimson, 12, 6);
         px(s, cx - 4, bodyY - 4, PAL.goldMid, 8, 2);
         px(s, hx - 4, hy - hr - 2, PAL.royalCrimson, 8, 4);
         px(s, hx + hr - 1, hy - 1, PAL.goldBright, 6, 3);
         px(s, hx + hr + 4, hy + 1, PAL.goldPale, 2, 1);
-        // Ornate gilded repeating arbalest
         px(s, cx + 3, bodyY - 5, PAL.goldDeep, 12, 3);
         px(s, cx + 12, bodyY - 8, PAL.goldBright, 2, 8);
         px(s, cx + 14, bodyY - 5, PAL.goldPale, 3, 2);
         break;
       }
       case 'royal_seraph': {
-        // Gilded marble breastplate, plague visor & blazing celestial spear
         pLine(s, cx + 1, bodyY - 3, cx - 10, bodyY + 2, PAL.royalCrimson, 2);
         px(s, cx + 1, bodyY - 4, PAL.goldBright, 7, 5);
         px(s, hx - 3, hy - hr - 2, PAL.goldBright, 8, 3);
@@ -481,7 +551,6 @@ export class PixelSpriteEngine {
         break;
       }
       case 'reliquary_keeper': {
-        // High gothic royal crimson vestments, golden stole, plague mask & swinging golden censer
         px(s, cx - 7, bodyY - 4, PAL.royalCrimson, 14, 8);
         px(s, cx - 6, bodyY - 4, PAL.goldBright, 12, 2);
         px(s, hx - 4, hy - hr - 3, PAL.marbleLight, 8, 4);
@@ -492,20 +561,61 @@ export class PixelSpriteEngine {
         px(s, cx + 11, censerY + 1, PAL.goldPale, 2, 2);
         break;
       }
+      case 'hero_shining': {
+        // Shining Armor: imperial crimson captain cape, tall plumed broken helm, tower kite shield & halberd!
+        pLine(s, cx + 2, bodyY - 4, cx - 13, bodyY + 3, PAL.royalCrimson, 4);
+        px(s, cx - 2, bodyY - 5, PAL.goldMid, 11, 7);
+        px(s, cx + 8, bodyY - 6, PAL.goldBright, 5, 14); // Heavy Royal Kite Shield
+        px(s, cx + 9, bodyY - 4, PAL.royalCrimsonLight, 3, 9);
+        px(s, cx + 10, bodyY - 1, PAL.goldPale, 1, 3);
+        px(s, hx - 4, hy - hr - 3, PAL.goldBright, 9, 4); // Shattered captain helm
+        px(s, hx - 5, hy - hr - 6, PAL.royalCrimsonLight, 7, 3); // Crimson crest
+        pLine(s, cx + 7, bodyY + 5, cx + 15, bodyY - 18, PAL.goldDeep, 2);
+        px(s, cx + 13, bodyY - 21, PAL.goldPale, 4, 6);
+        break;
+      }
+      case 'hero_cadance': {
+        // Princess Cadance: mourning burgundy mantle, tilted gold diadem, half-raised gilded plague veil & reliquary staff!
+        pLine(s, cx + 2, bodyY - 4, cx - 13, bodyY + 4, PAL.royalCrimson, 4);
+        px(s, cx - 5, bodyY - 4, PAL.goldMid, 11, 6);
+        px(s, cx - 3, bodyY - 3, PAL.goldPale, 7, 2);
+        px(s, hx - 3, hy - hr - 4, PAL.goldBright, 7, 3); // Diadem
+        px(s, hx - 1, hy - hr - 5, PAL.royalCrimsonLight, 2, 2);
+        px(s, hx + hr - 2, hy, PAL.goldMid, 5, 3); // Half-lifted gilded plague veil
+        pLine(s, cx + 7, bodyY + 4, cx + 15, bodyY - 16, PAL.goldMid, 2);
+        pEllipse(s, cx + 15, bodyY - 17, 3, 3, PAL.goldBright);
+        px(s, cx + 14, bodyY - 18, PAL.goldPale, 2, 2);
+        break;
+      }
+      case 'hero_twilight': {
+        // Twilight Sparkle: dark-indigo scholar mantle with burgundy stripe, floating chained grimoire & arcane gold focus!
+        pLine(s, cx + 2, bodyY - 4, cx - 13, bodyY + 4, '#1b1826', 4);
+        px(s, cx - 6, bodyY - 4, PAL.ironDark, 12, 7);
+        px(s, cx - 5, bodyY - 4, PAL.goldMid, 10, 2);
+        px(s, hx - 3, hy - hr - 2, PAL.royalCrimsonLight, 4, 2); // Burgundy mane streak
+        px(s, hx - 2, hy - hr - 4, PAL.goldBright, 5, 2);
+        // Floating chained archivist grimoire hovering behind/beside shoulder!
+        const bob = Math.round(Math.sin(u.animTime * 4.5) * 2);
+        px(s, cx + 12, bodyY - 12 + bob, PAL.woodDark, 6, 7);
+        px(s, cx + 13, bodyY - 11 + bob, PAL.parchment, 4, 5);
+        px(s, cx + 14, bodyY - 10 + bob, PAL.goldBright, 2, 2);
+        break;
+      }
       case 'spire_commander': {
-        // Towering imperial crimson war-cape, gilded crown-beak helm, golden halo & solar lance!
-        pLine(s, cx + 3, bodyY - 4, cx - 14, bodyY + 4, PAL.royalCrimson, 4);
-        pLine(s, cx + 1, bodyY - 4, cx - 12, bodyY + 2, PAL.goldMid, 1);
-        px(s, cx - 3, bodyY - 5, PAL.marbleLight, 12, 7);
-        px(s, cx - 1, bodyY - 4, PAL.goldBright, 8, 2);
-        // Crowned gilded plague mask & gothic halo
-        px(s, hx - 4, hy - hr - 3, PAL.goldBright, 9, 4);
-        px(s, hx - 2, hy - hr - 6, PAL.goldPale, 2, 3);
-        px(s, hx + 1, hy - hr - 6, PAL.goldPale, 2, 3);
-        px(s, hx + hr - 1, hy - 1, PAL.goldPale, 6, 3);
-        // Blazing solar imperial lance
-        pLine(s, cx + 4, bodyY + 1, cx + 22, bodyY - 6, PAL.goldBright, 2);
-        px(s, cx + 21, bodyY - 7, PAL.goldPale, 3, 3);
+        // Princess Luna: obsidian nocturnal cloak, silver-pewter crescent crown, lunar half-mask & crescent halberd!
+        pLine(s, cx + 3, bodyY - 4, cx - 15, bodyY + 4, PAL.abyss, 4);
+        pLine(s, cx + 1, bodyY - 4, cx - 13, bodyY + 2, PAL.ironLight, 1);
+        px(s, cx - 4, bodyY - 5, PAL.ironDark, 12, 7);
+        px(s, cx - 2, bodyY - 4, PAL.ironLight, 8, 2);
+        // Crescent lunar diadem + pewter half-mask
+        px(s, hx - 4, hy - hr - 3, PAL.ironMid, 9, 3);
+        px(s, hx - 1, hy - hr - 6, PAL.bone, 3, 4);
+        px(s, hx, hy - hr - 6, PAL.abyss, 2, 3);
+        px(s, hx + hr - 1, hy, PAL.ironMid, 5, 3);
+        // Towering silver-gold Lunar Crescent Halberd
+        pLine(s, cx + 5, bodyY + 2, cx + 22, bodyY - 9, PAL.ironLight, 2);
+        px(s, cx + 20, bodyY - 12, PAL.bone, 4, 6);
+        px(s, cx + 22, bodyY - 11, PAL.abyss, 2, 4);
         break;
       }
       case 'erratic': {
@@ -521,10 +631,29 @@ export class PixelSpriteEngine {
         break;
       }
       case 'apex_moth': {
-        pLine(s, cx - 6, bodyY - 2, cx - 18, bodyY + 4, PAL.bileMid, 2);
-        px(s, cx - 16, bodyY + 2, PAL.sporePale, 3, 2);
-        px(s, hx - 2, hy - hr - 4, PAL.bileLight, 2, 4);
-        px(s, hx + 2, hy - hr - 4, PAL.bileLight, 2, 4);
+        // Fluttershy (Madre de la Polilla): huge eyespot fungal moth mantle, wilted rose hair & feathered antennae!
+        pLine(s, cx - 5, bodyY - 2, cx - 19, bodyY + 4, PAL.bileMid, 3);
+        px(s, cx - 16, bodyY + 1, PAL.sporePale, 4, 3);
+        px(s, cx - 15, bodyY + 2, PAL.abyss, 2, 1); // Moth eyespot
+        px(s, hx - 4, hy - hr, PAL.coatRoseDark, 5, 8); // Wilted matted hair curtain
+        pLine(s, hx - 2, hy - hr - 1, hx - 6, hy - hr - 7, PAL.bileLight, 2);
+        pLine(s, hx + 2, hy - hr - 1, hx + 6, hy - hr - 7, PAL.bileLight, 2);
+        px(s, hx - 7, hy - hr - 7, PAL.sporePale, 2, 1);
+        px(s, hx + 5, hy - hr - 7, PAL.sporePale, 2, 1);
+        break;
+      }
+      case 'apex_pinkie': {
+        // Pinkie Pie (Heraldo de la Histeria): flat jagged stringy dried-crimson mane & torn blood-splattered grin!
+        px(s, cx - 6, bodyY - 4, PAL.bloodDry, 12, 4);
+        px(s, cx - 3, bodyY - 2, PAL.bloodFresh, 6, 2);
+        // Jagged deflated hair strands hanging across forehead & neck
+        px(s, hx - 5, hy - hr - 2, PAL.royalCrimson, 8, 3);
+        px(s, hx - 4, hy - hr + 1, PAL.royalCrimsonLight, 3, 7);
+        px(s, hx - 1, hy - hr - 1, PAL.bloodDark, 3, 4);
+        // Grotesque stretched blood smile
+        px(s, hx + 1, hy + 1, PAL.bloodBright, 6, 2);
+        px(s, hx + 2, hy + 1, PAL.bone, 1, 1);
+        px(s, hx + 4, hy + 1, PAL.bone, 1, 1);
         break;
       }
       default:
@@ -569,7 +698,9 @@ export class PixelSpriteEngine {
   }
 
   /**
-   * Patient Zero: Coloso Quimérico (Stage V Apex Boss) — towering gothic Carrion nightmare!
+   * Rarity — Tejedora de Cristal Corrupto (Stage V Apex Boss):
+   * Cracked porcelain-ivory horror draped in tattered plum velvet, erupting with
+   * jagged burgundy-ruby crystal spires from her split ribcage and shattered horn!
    */
   private drawChimeraBoss(
     s: CanvasRenderingContext2D,
@@ -582,51 +713,56 @@ export class PixelSpriteEngine {
     const pulse = Math.round(Math.sin(u.animTime * 7) * 1.5);
     const bodyY = footY - 24;
 
-    // Writhing background Carrion flesh tendrils
+    // Writhing crystalline-bone couture tendrils trailing behind
     for (let t = -1; t <= 1; t++) {
       const tx = cx - 16 - t * 4;
       const ty = bodyY + t * 6 + Math.round(Math.sin(u.animTime * 5 + t * 2) * 4);
-      pLine(s, cx - 8, bodyY, tx, ty, PAL.bloodDark, 3);
-      px(s, tx, ty, PAL.bloodFresh, 2, 2);
+      pLine(s, cx - 8, bodyY, tx, ty, t === 0 ? PAL.coatPlumDark : PAL.royalCrimson, 3);
+      px(s, tx, ty, PAL.bloodBright, 2, 2);
     }
 
-    // 4 heavy multi-jointed monstrous legs
+    // 4 heavy cracked-porcelain legs stained in coagulated crimson
     const s1 = Math.round(Math.sin(frame) * 4);
-    pLine(s, cx - 11, bodyY + 6, cx - 14 + s1, footY, PAL.bloodDry, 4);
-    pLine(s, cx - 4, bodyY + 7, cx - 5 - s1, footY, PAL.fleshDark, 4);
-    pLine(s, cx + 6, bodyY + 7, cx + 8 + s1, footY, PAL.fleshDark, 4);
-    pLine(s, cx + 12, bodyY + 6, cx + 15 - s1, footY, PAL.bloodDark, 4);
+    pLine(s, cx - 11, bodyY + 6, cx - 14 + s1, footY, PAL.fleshDark, 4);
+    pLine(s, cx - 4, bodyY + 7, cx - 5 - s1, footY, PAL.boneShadow, 4);
+    pLine(s, cx + 6, bodyY + 7, cx + 8 + s1, footY, PAL.coatIvory, 4);
+    pLine(s, cx + 12, bodyY + 6, cx + 15 - s1, footY, PAL.fleshDark, 4);
 
-    // Massive hunched equine-chimera body with open exposed ribcage & beating crimson heart!
-    pEllipse(s, cx, bodyY, 17, 11, PAL.fleshDark);
-    pEllipse(s, cx + 2, bodyY - 2, 13, 8, PAL.bloodDry);
-    // Beating crimson core inside ribs
-    pEllipse(s, cx + 1, bodyY, 5 + pulse, 4 + pulse, PAL.bloodBright);
-    // White calcified rib arches over heart
+    // Towering cracked porcelain torso split open by corrupted burgundy crystal heart & ribs!
+    pEllipse(s, cx, bodyY, 17, 11, PAL.coatIvoryDark);
+    pEllipse(s, cx + 1, bodyY - 3, 14, 7, PAL.coatIvory);
+    pEllipse(s, cx + 2, bodyY, 11, 7, PAL.bloodDry);
+    // Pulsing corrupted ruby-crystal core inside open ribcage
+    pEllipse(s, cx + 1, bodyY, 5 + pulse, 4 + pulse, PAL.royalCrimsonLight);
+    px(s, cx, bodyY - 1, PAL.bloodBright, 3, 2);
     for (let r = -6; r <= 8; r += 4) {
       pLine(s, cx + r, bodyY - 7, cx + r + 1, bodyY + 5, PAL.bone, 2);
     }
 
-    // Shattered bone wings arching from back
-    pLine(s, cx - 4, bodyY - 8, cx - 20, bodyY - 20 + sway, PAL.boneShadow, 3);
-    pLine(s, cx - 20, bodyY - 20 + sway, cx - 12, bodyY - 6, PAL.bloodMid, 2);
+    // Jagged corrupted crimson-burgundy crystal spires erupting from her back!
+    pLine(s, cx - 5, bodyY - 7, cx - 16, bodyY - 22 + sway, PAL.royalCrimson, 4);
+    pLine(s, cx - 5, bodyY - 7, cx - 15, bodyY - 21 + sway, PAL.bloodBright, 2);
+    pLine(s, cx + 1, bodyY - 8, cx - 5, bodyY - 24 + sway, PAL.coatPlum, 3);
+    pLine(s, cx + 1, bodyY - 8, cx - 4, bodyY - 23 + sway, PAL.royalCrimsonLight, 1);
 
-    // Towering twisted neck & split alicorn skull-muzzle
+    // Towering porcelain neck, ruined coiled dark-plum mane & fractured skull-muzzle
     const hx = cx + 15;
     const hy = bodyY - 14 + Math.round(sway * 0.6);
-    pLine(s, cx + 8, bodyY - 5, hx, hy + 4, PAL.fleshMid, 6);
-    pEllipse(s, hx, hy, 7, 6, PAL.fleshDark);
-    // Unhinged jaw & fangs
+    pLine(s, cx + 8, bodyY - 5, hx, hy + 4, PAL.coatIvory, 6);
+    pEllipse(s, hx, hy, 7, 6, PAL.coatIvory);
+    pEllipse(s, hx - 5, hy - 2, 5, 4, PAL.coatPlumDark); // Ruined curled mane
+    px(s, hx - 6, hy + 1, PAL.coatPlum, 4, 6);
+    // Split jaw & bone fangs
     px(s, hx + 4, hy + 1, PAL.bloodDry, 8, 6);
     px(s, hx + 5, hy + 1, PAL.bone, 2, 2);
     px(s, hx + 9, hy + 1, PAL.bone, 2, 2);
-    // Cluster of glowing arterial crimson eyes
-    px(s, hx + 1, hy - 3, PAL.bloodBright, 2, 2);
-    px(s, hx + 4, hy - 4, PAL.bloodBright, 2, 1);
-    px(s, hx - 2, hy - 1, PAL.sporePale, 2, 1);
-    // Giant jagged shattered horn!
-    pLine(s, hx + 3, hy - 5, hx + 12, hy - 15, PAL.bone, 3);
-    px(s, hx + 10, hy - 13, PAL.bloodFresh, 3, 3);
+    // Hollow socket with crystal glint
+    px(s, hx + 1, hy - 3, PAL.abyss, 4, 3);
+    px(s, hx + 3, hy - 2, PAL.bloodBright, 2, 1);
+    // Giant jagged crystal-overgrown unicorn horn!
+    pLine(s, hx + 3, hy - 5, hx + 13, hy - 16, PAL.bone, 3);
+    pLine(s, hx + 7, hy - 9, hx + 14, hy - 15, PAL.royalCrimsonLight, 2);
+    px(s, hx + 11, hy - 15, PAL.bloodBright, 3, 3);
   }
 
   /**
@@ -904,7 +1040,17 @@ export class PixelSpriteEngine {
     groundY: number,
     time: number,
   ): void {
-    const isBoss = c.unitKind === 'apex_chimera' || c.unitKind === 'apex_moth' || c.unitKind === 'hero_crown' || c.unitKind === 'hero_dawn';
+    const isBoss =
+      c.unitKind === 'apex_chimera' ||
+      c.unitKind === 'apex_moth' ||
+      c.unitKind === 'apex_pinkie' ||
+      c.unitKind === 'hero_applejack' ||
+      c.unitKind === 'hero_crown' ||
+      c.unitKind === 'hero_dawn' ||
+      c.unitKind === 'hero_shining' ||
+      c.unitKind === 'hero_cadance' ||
+      c.unitKind === 'hero_twilight' ||
+      c.unitKind === 'spire_commander';
     const isBloater = c.unitKind === 'bloater';
     const isFauna = c.tribe === 'fauna';
     const isInf = c.faction === 'infected';
@@ -1077,19 +1223,18 @@ export class PixelSpriteEngine {
       px(s, hx + 1, hy - 1, PAL.bloodBright, 1, 1);
     }
 
-    // 7. Tribe-specific visceral details: broken Pegasus wing / splintered Unicorn horn!
-    if (c.tribe === 'pegasus') {
+    // 7. Tribe-specific visceral details: broken Pegasus/Alicorn wing & splintered Unicorn/Alicorn horn!
+    if (c.tribe === 'pegasus' || c.tribe === 'alicorn') {
       const inf = c.faction === 'infected';
       const wMain = inf ? PAL.fleshMid : PAL.boneShadow;
       const wTip = inf ? PAL.bileMid : PAL.parchment;
       pLine(s, cx - 1, bodyY - 2, cx - 8, bodyY - 9, wMain, 3);
       pLine(s, cx - 8, bodyY - 9, cx - 12, bodyY - 6, wTip, 2);
       px(s, cx - 5, bodyY - 5, PAL.bloodFresh, 2, 2);
-      // Loose blood-dipped feathers beside body
       px(s, cx - 13, by - 1, wTip, 3, 1);
       px(s, cx - 10, by, PAL.bloodMid, 2, 1);
-    } else if (c.tribe === 'unicorn') {
-      // Splintered bleeding unicorn horn!
+    }
+    if (c.tribe === 'unicorn' || c.tribe === 'alicorn') {
       pLine(s, hx + 2, hy - 3, hx + 6, hy - 6, PAL.bone, 1);
       px(s, hx + 3, hy - 4, PAL.bloodFresh, 2, 2);
       if (c.faction === 'infected') {
@@ -1097,11 +1242,16 @@ export class PixelSpriteEngine {
       }
     }
 
-    // Hero fallen relic beside body
-    if (c.unitKind === 'hero_crown') {
-      px(s, hx + 6, by - 2, PAL.tallowBright, 4, 2);
+    // Fallen canonical hero relic beside body!
+    if (c.unitKind === 'hero_applejack') {
+      px(s, hx + 4, by - 3, PAL.woodMid, 7, 2); // Fallen Stetson hat
+      px(s, hx + 5, by - 5, PAL.woodLight, 5, 2);
+    } else if (c.unitKind === 'hero_crown') {
+      px(s, hx + 6, by - 2, PAL.goldBright, 4, 2); // Brass censer
     } else if (c.unitKind === 'hero_dawn') {
       pLine(s, cx - 12, by - 1, cx + 14, by - 1, PAL.ironLight, 1);
+    } else if (c.unitKind === 'spire_commander' || c.unitKind === 'hero_cadance' || c.unitKind === 'hero_twilight') {
+      px(s, hx + 5, by - 3, c.unitKind === 'spire_commander' ? PAL.bone : PAL.goldBright, 5, 2); // Fallen diadem/crown
     }
   }
 

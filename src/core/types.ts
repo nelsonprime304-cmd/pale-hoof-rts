@@ -8,7 +8,22 @@ export type BiomeId = 'refugio' | 'desierto' | 'nido' | 'aguja';
 export type ScenarioId = 'first_outbreak' | 'blood_moon_siege' | 'total_collapse';
 export type DifficultyId = 'supervivencia' | 'cuarentena' | 'pesadilla';
 export type WeatherType = 'clear' | 'sandstorm' | 'spore_rain';
-export type PonyTribe = 'earth' | 'pegasus' | 'unicorn' | 'chimera' | 'golem';
+export type PonyTribe = 'earth' | 'pegasus' | 'unicorn' | 'alicorn' | 'zebra' | 'chimera' | 'golem';
+
+export type HeroPortraitId =
+  | 'applejack'
+  | 'rainbow_dash'
+  | 'zecora'
+  | 'shining_armor'
+  | 'cadance'
+  | 'twilight_sparkle'
+  | 'luna'
+  | 'fluttershy'
+  | 'pinkie_pie'
+  | 'rarity'
+  | 'celestia';
+
+export type LunarEventKind = 'none' | 'vigilia_lunar' | 'marea_pesadilla';
 
 export type HealthyUnitKind =
   | 'sapper'
@@ -17,6 +32,7 @@ export type HealthyUnitKind =
   | 'pegasus_lancer'
   | 'medic'
   | 'purifier'
+  | 'hero_applejack'
   | 'hero_dawn'
   | 'hero_crown';
 
@@ -28,6 +44,7 @@ export type InfectedUnitKind =
   | 'ripper'
   | 'howler'
   | 'apex_moth'
+  | 'apex_pinkie'
   | 'apex_chimera';
 
 export type CanterlotUnitKind =
@@ -36,6 +53,9 @@ export type CanterlotUnitKind =
   | 'royal_seraph'
   | 'reliquary_keeper'
   | 'marble_sentinel'
+  | 'hero_shining'
+  | 'hero_cadance'
+  | 'hero_twilight'
   | 'spire_commander';
 
 export type UnitKind = HealthyUnitKind | InfectedUnitKind | CanterlotUnitKind;
@@ -125,11 +145,14 @@ export interface UnitSpec {
   role: string;
   description: string;
   hotkey: string;
-  costPrimary: number; // Supplies (healthy) or Biomass (infected)
-  costSecondary: number; // Amber (healthy) or Spores (infected)
+  costPrimary: number; // Supplies (healthy), Biomass (infected), or Vault Gold (canterlot)
+  costSecondary: number; // Amber (healthy), Spores (infected), or Relic Aether (canterlot)
   trainTime: number;
   unlockPhase: number; // 1..4
   isHero?: boolean;
+  portraitId?: HeroPortraitId;
+  heroTitle?: string;
+  loreQuote?: string;
   isFlying?: boolean;
   maxHp: number;
   armor: number;
@@ -535,6 +558,33 @@ export interface DiplomacyState {
   playerOverrideStance: DiplomacyStance | null;
 }
 
+export interface DialogueMessage {
+  id: string;
+  speakerId: HeroPortraitId;
+  speakerName: string;
+  speakerTitle: string;
+  speakerFaction: Faction;
+  listenerId?: HeroPortraitId;
+  listenerName?: string;
+  text: string;
+  duration: number;
+  tone: 'tragic' | 'horror' | 'solemn' | 'celestial';
+}
+
+export interface ActiveDialogue extends DialogueMessage {
+  remaining: number;
+}
+
+export interface CelestiaEventState {
+  triggered: boolean;
+  active: boolean;
+  timer: number;
+  duration: number;
+  beamX: number;
+  tickTimer: number;
+  autoTriggerTimer: number;
+}
+
 export interface SoundEvent {
   kind:
     | 'crossbow'
@@ -566,7 +616,10 @@ export interface SoundEvent {
     | 'hero_skill'
     | 'objective_capture'
     | 'canterlot_chime'
-    | 'diplomacy_shift';
+    | 'diplomacy_shift'
+    | 'dialogue_chime'
+    | 'lunar_vigil'
+    | 'celestia_awakening';
   x: number;
   volume?: number;
 }
@@ -590,6 +643,8 @@ export interface MatchStats {
   relicsAwakened: number;
   maxPhaseReached: number;
   caravansCaptured: number;
+  dialoguesHeard: number;
+  celestiaAwakened: boolean;
 }
 
 export interface FactionEconomy {
@@ -636,6 +691,16 @@ export interface WorldState {
   weather: WeatherType;
   weatherTimer: number;
   weatherIntensity: number;
+
+  // v0.3 Narrative Dialogue, Lunar Night Events & Celestia Awakening
+  activeDialogue: ActiveDialogue | null;
+  dialogueQueue: DialogueMessage[];
+  triggeredDialogues: string[];
+  dialogueCooldown: number;
+  dialogueScanTimer: number;
+  lunarEvent: LunarEventKind;
+  lunarEventNightIndex: number;
+  celestiaEvent: CelestiaEventState;
 
   // Mycelium ground coverage (0..1 per segment across worldWidth)
   myceliumGrid: number[];

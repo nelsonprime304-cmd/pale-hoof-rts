@@ -219,6 +219,8 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
     desired = 'hero_crown';
   } else if (state.outbreakPhase >= 2 && canTrainUnit(state, 'healthy', 'hero_dawn').ok) {
     desired = 'hero_dawn';
+  } else if (state.time >= 42 && canTrainUnit(state, 'healthy', 'hero_applejack').ok) {
+    desired = 'hero_applejack';
   } else if (count('medic') < Math.max(1, Math.floor(healthyUnits.length / 5))) {
     desired = 'medic';
   } else if (enemyAir > count('pegasus_lancer') && canTrainUnit(state, 'healthy', 'pegasus_lancer').ok) {
@@ -347,6 +349,8 @@ function runInfectedCommanderStep(state: WorldState, rng: SeededRng): void {
     desired = 'apex_chimera';
   } else if (state.outbreakPhase >= 2 && canTrainUnit(state, 'infected', 'apex_moth').ok) {
     desired = 'apex_moth';
+  } else if (state.time >= 48 && canTrainUnit(state, 'infected', 'apex_pinkie').ok) {
+    desired = 'apex_pinkie';
   } else if (count('erratic') < 5) {
     desired = 'erratic';
   } else if (count('bloater') < 2 && canTrainUnit(state, 'infected', 'bloater').ok) {
@@ -437,10 +441,10 @@ function runCanterlotCommanderStep(state: WorldState, rng: SeededRng): void {
     if (upgradeable) upgradeTower(state, 'canterlot', upgradeable.id);
   }
 
-  // 2. Royal Decrees & Spire Commander [R] Hero Skill
+  // 2. Royal Decrees & Active Hero [R] Skill
   const spireHero = getActiveFactionHero(state, 'canterlot');
   if (spireHero && canTriggerHeroSkill(state, 'canterlot').ok) {
-    const enemyNear = hostiles.some((e) => Math.abs(e.x - spireHero.x) <= 170);
+    const enemyNear = hostiles.some((e) => Math.abs(e.x - spireHero.x) <= 180);
     if (enemyNear) triggerHeroSkill(state, 'canterlot', rng);
   }
 
@@ -459,11 +463,17 @@ function runCanterlotCommanderStep(state: WorldState, rng: SeededRng): void {
     }
   }
 
-  // 3. Elite Recruitment (tiny cap = 9, extreme quality!)
+  // 3. Elite & Canonical Royal Hero Recruitment (tiny cap = 9, extreme quality!)
   const count = (k: string) => elites.filter((u) => u.kind === k).length;
   let desired: Parameters<typeof trainUnit>[2] | null = null;
   if (state.outbreakPhase >= 2 && canTrainUnit(state, 'canterlot', 'spire_commander').ok) {
     desired = 'spire_commander';
+  } else if (state.outbreakPhase >= 2 && canTrainUnit(state, 'canterlot', 'hero_twilight').ok) {
+    desired = 'hero_twilight';
+  } else if (state.outbreakPhase >= 2 && canTrainUnit(state, 'canterlot', 'hero_cadance').ok) {
+    desired = 'hero_cadance';
+  } else if (state.time >= 35 && canTrainUnit(state, 'canterlot', 'hero_shining').ok) {
+    desired = 'hero_shining';
   } else if (count('reliquary_keeper') < 1 && canTrainUnit(state, 'canterlot', 'reliquary_keeper').ok) {
     desired = 'reliquary_keeper';
   } else if (count('solar_halberdier') < 2 && canTrainUnit(state, 'canterlot', 'solar_halberdier').ok) {

@@ -290,7 +290,10 @@ export class GothicAudioEngine {
       ev.kind === 'ui_click' ||
       ev.kind === 'phase_shift' ||
       ev.kind === 'objective_capture' ||
-      ev.kind === 'diplomacy_shift';
+      ev.kind === 'diplomacy_shift' ||
+      ev.kind === 'dialogue_chime' ||
+      ev.kind === 'lunar_vigil' ||
+      ev.kind === 'celestia_awakening';
     const semiGlobal =
       ev.kind === 'burrow_rumble' ||
       ev.kind === 'mutation' ||
@@ -458,6 +461,26 @@ export class GothicAudioEngine {
         this.tone(out, 'triangle', 220.0, 218.0, 0.95, 0.18, 0.08);
         this.tone(out, 'sawtooth', 174.61, 173.0, 0.9, 0.15, 0.16);
         this.tone(out, 'sine', 293.66, 291.0, 1.25, 0.24, 0.28);
+        break;
+      case 'dialogue_chime':
+        // Mournful soft harpsichord / cathedral whisper chime when ex-friends speak
+        this.tone(out, 'triangle', 392.0, 388.0, 0.34, 0.11, 0);
+        this.tone(out, 'sine', 466.16, 463.0, 0.44, 0.09, 0.09);
+        break;
+      case 'lunar_vigil':
+        // Deep silver nocturnal bell toll + haunting harmonic minor cello swell
+        this.tone(out, 'sine', 220.0, 218.0, 1.5, 0.28, 0);
+        this.tone(out, 'triangle', 329.63, 326.0, 1.25, 0.18, 0.08);
+        this.tone(out, 'sawtooth', 110.0, 108.0, 1.4, 0.14, 0.14);
+        break;
+      case 'celestia_awakening':
+        // Monumental blazing cathedral pipe-organ chord + tectonic sunlit wind roar!
+        this.noiseBurst(out, 340, 1.4, 0.34);
+        this.tone(out, 'sawtooth', 146.83, 146.83, 2.2, 0.26, 0);
+        this.tone(out, 'triangle', 220.0, 220.0, 2.1, 0.24, 0.06);
+        this.tone(out, 'triangle', 293.66, 293.66, 2.0, 0.22, 0.14);
+        this.tone(out, 'sine', 440.0, 438.0, 2.2, 0.26, 0.24);
+        this.tone(out, 'sine', 587.33, 585.0, 2.1, 0.2, 0.36);
         break;
       case 'ui_click':
         this.tone(out, 'triangle', 420, 260, 0.04, 0.12);

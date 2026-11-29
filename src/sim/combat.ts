@@ -31,6 +31,7 @@ import type {
   TowerStructure,
   WorldState,
 } from '../core/types';
+import { triggerHeroFallDialogue } from './dialogue';
 
 export function notifyDiplomacyTransition(
   state: WorldState,
@@ -303,10 +304,11 @@ export function getVeteranDamageMult(u: CombatUnit): number {
 export function getViralResistance(u: CombatUnit): number {
   if (u.kind === 'marble_sentinel') return 0; // Living marble-gold construct: 100% immune
   if (u.kind === 'spire_commander') return 0.06;
+  if (u.kind === 'hero_shining' || u.kind === 'hero_cadance' || u.kind === 'hero_twilight') return 0.08;
   if (u.faction === 'canterlot') return 0.12; // Gilded plague masks resist 88% contagion!
   let base = 1.0;
   if (u.kind === 'purifier' || u.kind === 'hero_crown') base = 0.35;
-  else if (u.kind === 'hero_dawn') base = 0.4;
+  else if (u.kind === 'hero_dawn' || u.kind === 'hero_applejack') base = 0.4;
   else if (u.kind === 'medic') base = 0.65;
   else if (u.kind === 'guard') base = 0.72;
   const vetMult = u.veteranRank === 3 ? 0.75 : u.veteranRank === 2 ? 0.82 : u.veteranRank === 1 ? 0.9 : 1.0;
@@ -584,6 +586,7 @@ export function handleUnitDeath(
     }
     if (spec.isHero) {
       pushChronicle(state, `☠ Ha caído ${spec.name}. La moral del Refugio se estremece.`, 'danger');
+      triggerHeroFallDialogue(state, unit);
     }
   } else if (unit.faction === 'canterlot') {
     state.stats.canterlotLost += 1;
@@ -601,6 +604,7 @@ export function handleUnitDeath(
         `☠ Ha caído ${spec.name} de los Remanentes de Canterlot.`,
         state.playerFaction === 'canterlot' ? 'danger' : 'warn',
       );
+      triggerHeroFallDialogue(state, unit);
     }
   } else {
     state.stats.infectedSlain += 1;
@@ -630,6 +634,7 @@ export function handleUnitDeath(
     if (spec.isHero) {
       pushChronicle(state, `⚔ ${spec.name} ha sido abatido entre restos purulentos.`, 'info');
       applyMoraleDeltaNear(state, unit.x, 300, 'healthy', 18);
+      triggerHeroFallDialogue(state, unit);
     }
   }
 

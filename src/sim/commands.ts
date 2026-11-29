@@ -12,6 +12,7 @@ import {
   getEntityGroundY,
   getFactionEconomy,
   setCanterlotPlayerStance,
+  shiftCanterlotRefugioTrust,
 } from '../core/diplomacy';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
@@ -47,6 +48,7 @@ import {
   spawnParticle,
   spawnProjectile,
 } from './combat';
+import { enqueueDialogue, triggerHeroArrivalDialogue } from './dialogue';
 
 export function getFactionEco(state: WorldState, faction: PlayableFaction) {
   return getFactionEconomy(state, faction);
@@ -163,13 +165,14 @@ export function trainUnit(
     pushChronicle(
       state,
       faction === 'canterlot'
-        ? `⚜ ¡${spec.name} desciende de los salones sellados de Canterlot!`
+        ? `⚜ ¡${spec.name} (${spec.heroTitle ?? 'Élite'}) desciende de los salones sellados de Canterlot!`
         : faction === 'healthy'
-          ? `⚔ ¡${spec.name} entra al campo para sostener la Cuarentena!`
-          : `☠ ¡${spec.name} emerge del Nido haciendo temblar el suelo!`,
+          ? `⚔ ¡${spec.name} (${spec.heroTitle ?? 'Refugio'}) entra al frente de Cuarentena!`
+          : `☠ ¡${spec.name} (${spec.heroTitle ?? 'Ápex'}) emerge del Nido haciendo temblar la tierra!`,
       faction === 'infected' ? 'horror' : 'info',
     );
     emitSound(state, faction === 'canterlot' ? 'canterlot_chime' : 'phase_shift', spawnX, 0.95);
+    triggerHeroArrivalDialogue(state, kind);
   }
   void unit;
   return true;
@@ -783,39 +786,74 @@ export interface HeroSkillSpec {
 
 export function getHeroSkillSpec(kind: UnitKind): HeroSkillSpec | null {
   switch (kind) {
+    case 'hero_applejack':
+      return {
+        name: 'Coz del Huerto',
+        shortName: 'COZ HUERTO',
+        description: 'Golpe sísmico (115px, 76 daño / 140 torres), ralentiza 3s y +26 moral.',
+        cooldown: 24,
+      };
     case 'hero_dawn':
       return {
-        name: 'Carga del Alba',
-        shortName: 'CARGA ALBA',
-        description: 'Embiste al enemigo cercano con onda cauterizadora (62 daño, 95px) y +24 moral.',
-        cooldown: 28,
+        name: 'Impacto Sónico',
+        shortName: 'IMP. SÓNICO',
+        description: 'Picada relámpago cauterizadora (95px, 62 daño), quema cadáveres y +24 moral.',
+        cooldown: 26,
       };
     case 'hero_crown':
       return {
-        name: 'Edicto Solar',
-        shortName: 'EDICTO SOLAR',
-        description: 'Pilar sagrado (155px): purga -55% carga viral, sana +50 HP y quema micelio.',
+        name: 'Decocción Solar',
+        shortName: 'DECOCCIÓN',
+        description: 'Pilar alquímico (155px): purga -55% virus, sana +50 HP y quema micelio.',
         cooldown: 28,
       };
     case 'apex_moth':
       return {
-        name: 'Lluvia de Quistes',
-        shortName: 'QUISTES',
+        name: 'Enjambre de Polilla',
+        shortName: 'ENJAMBRE',
         description: 'Lanza 4 bombas de esporas corrosivas e invoca 2 Erráticos en frenesí.',
         cooldown: 25,
       };
+    case 'apex_pinkie':
+      return {
+        name: 'Fiesta de Sangre',
+        shortName: 'FIESTA SANGRE',
+        description: 'Carcajada histérica (170px, 58 daño, -26 moral) y desata Frenesí +7s a la horda.',
+        cooldown: 24,
+      };
     case 'apex_chimera':
       return {
-        name: 'Bramido del Abismo',
-        shortName: 'BRAMIDO',
-        description: 'Onda ósea (125px, 92 daño / 165 a torres) y devora cadáveres para sanar.',
+        name: 'Catedral de Cristal',
+        shortName: 'CRISTAL',
+        description: 'Espinas corruptas (125px, 92 daño / 165 torres) y devora cadáveres para sanar.',
         cooldown: 25,
+      };
+    case 'hero_shining':
+      return {
+        name: 'Égida de Canterlot',
+        shortName: 'ÉGIDA REAL',
+        description: 'Cúpula dorada (175px): sana +70 HP a aliados, repara +240 torres y 65 daño solar.',
+        cooldown: 22,
+      };
+    case 'hero_cadance':
+      return {
+        name: 'Cántico del Relicario',
+        shortName: 'CÁNTICO',
+        description: 'Onda curativa (210px): +110 HP y -80% virus a Canterlot/Refugio pacífico + Prisa.',
+        cooldown: 23,
+      };
+    case 'hero_twilight':
+      return {
+        name: 'Purga de la Archivista',
+        shortName: 'PURGA ARC.',
+        description: 'Haz concéntrico (160px): 96 daño perforante, purifica vetas corruptas y -65% virus.',
+        cooldown: 24,
       };
     case 'spire_commander':
       return {
-        name: 'Juicio de la Aguja',
-        shortName: 'JUICIO AGUJA',
-        description: 'Nova áurea cauterizadora (165px, 88 daño), sana +65 HP y acelera a los élites.',
+        name: 'Juicio Lunar',
+        shortName: 'JUICIO LUNAR',
+        description: 'Nova lunar-solar (170px, 94 daño cauterizador), sana +65 HP y acelera a los élites.',
         cooldown: 22,
       };
     default:
@@ -827,15 +865,15 @@ export function getActiveFactionHero(
   state: WorldState,
   faction: PlayableFaction,
 ): CombatUnit | null {
-  const selectedHero = state.units.find(
-    (u) => u.faction === faction && u.hp > 0 && u.selected && UNIT_SPECS[u.kind].isHero,
+  const heroes = state.units.filter(
+    (u) => u.faction === faction && u.hp > 0 && UNIT_SPECS[u.kind].isHero,
   );
+  if (heroes.length === 0) return null;
+  const selectedHero = heroes.find((u) => u.selected);
   if (selectedHero) return selectedHero;
-  return (
-    state.units.find(
-      (u) => u.faction === faction && u.hp > 0 && UNIT_SPECS[u.kind].isHero,
-    ) ?? null
-  );
+  const readyHero = heroes.find((u) => u.heroSkillCooldown <= 0);
+  if (readyHero) return readyHero;
+  return heroes.sort((a, b) => a.heroSkillCooldown - b.heroSkillCooldown)[0] ?? null;
 }
 
 export function canTriggerHeroSkill(
@@ -881,7 +919,62 @@ export function triggerHeroSkill(
     hero.elevation,
   );
 
-  if (hero.kind === 'hero_dawn') {
+  if (hero.kind === 'hero_applejack') {
+    spawnCombatVfx(state, {
+      kind: 'howl_ring',
+      x: hero.x,
+      y: 16,
+      z: hero.z,
+      elevation: hero.elevation,
+      facing: hero.facing,
+      life: 0.48,
+      maxLife: 0.48,
+      color: PAL.tallowBright,
+      radius: 115,
+    });
+    applyMoraleDeltaNear(state, hero.x, 240, 'healthy', 26);
+    for (const e of state.units) {
+      if (
+        areFactionsHostile(state, 'healthy', e.faction) &&
+        e.hp > 0 &&
+        e.elevation === hero.elevation &&
+        Math.abs(e.x - hero.x) <= 115 &&
+        e.altitude < 30
+      ) {
+        damageUnit(state, e, 76, 18, 0, 'healthy', rng, hero, { isSplash: true });
+        e.slowTimer = Math.max(e.slowTimer, 3.0);
+        const pushDir = e.x >= hero.x ? 1 : -1;
+        e.x = Math.max(130, Math.min(state.worldWidth - 130, e.x + pushDir * 22));
+      }
+    }
+    for (const node of state.buildNodes) {
+      if (
+        node.tower &&
+        areFactionsHostile(state, 'healthy', node.tower.faction) &&
+        node.tower.elevation === hero.elevation &&
+        Math.abs(node.x - hero.x) <= 125
+      ) {
+        damageTower(state, node.tower, 140, 18, rng);
+      }
+    }
+    for (let i = 0; i < 16; i++) {
+      spawnParticle(state, {
+        x: hero.x + rng.range(-75, 75),
+        y: 6,
+        z: hero.z,
+        elevation: hero.elevation,
+        vx: rng.range(-55, 55),
+        vy: rng.range(28, 72),
+        size: 2.5,
+        color: rng.pick([PAL.sandLight, PAL.tallowBright, PAL.woodLight]),
+        life: 0.55,
+        maxLife: 0.55,
+        gravity: 190,
+        kind: 'dust',
+      });
+    }
+    pushChronicle(state, '⚔ Applejack descarga ¡Coz del Huerto! La línea del Refugio resiste.', 'info');
+  } else if (hero.kind === 'hero_dawn') {
     let closestEnemy: CombatUnit | null = null;
     let bestD = 260;
     for (const e of state.units) {
@@ -930,7 +1023,7 @@ export function triggerHeroSkill(
         state.stats.corpsesIncinerated += 1;
       }
     }
-    pushChronicle(state, `⚔ ${UNIT_SPECS[hero.kind].name} ejecuta ¡Carga del Alba!`, 'info');
+    pushChronicle(state, `⚔ ${UNIT_SPECS[hero.kind].name} ejecuta ¡Impacto Sónico!`, 'info');
   } else if (hero.kind === 'hero_crown') {
     spawnCombatVfx(state, {
       kind: 'howl_ring',
@@ -975,9 +1068,150 @@ export function triggerHeroSkill(
         kind: 'heal',
       });
     }
-    pushChronicle(state, `☀ ${UNIT_SPECS[hero.kind].name} pronuncia el ¡Edicto Solar!`, 'info');
+    pushChronicle(state, `☀ ${UNIT_SPECS[hero.kind].name} derrama su ¡Decocción Solar!`, 'info');
+  } else if (hero.kind === 'hero_shining') {
+    spawnCombatVfx(state, {
+      kind: 'howl_ring',
+      x: hero.x,
+      y: 22,
+      z: hero.z,
+      elevation: hero.elevation,
+      facing: hero.facing,
+      life: 0.54,
+      maxLife: 0.54,
+      color: PAL.goldPale,
+      radius: 175,
+    });
+    for (const ally of state.units) {
+      if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 185) {
+        ally.hp = Math.min(ally.maxHp, ally.hp + 70);
+        ally.hasteTimer = Math.max(ally.hasteTimer, 4.5);
+      }
+    }
+    for (const node of state.buildNodes) {
+      if (node.tower && node.tower.faction === 'canterlot' && Math.abs(node.x - hero.x) <= 220) {
+        node.tower.hp = Math.min(node.tower.maxHp, node.tower.hp + 240);
+      }
+    }
+    for (const e of state.units) {
+      if (
+        areFactionsHostile(state, 'canterlot', e.faction) &&
+        e.hp > 0 &&
+        e.elevation === hero.elevation &&
+        Math.abs(e.x - hero.x) <= 155
+      ) {
+        damageUnit(state, e, 65, 18, 0, 'canterlot', rng, hero, { cauterize: true, isSplash: true });
+        e.slowTimer = Math.max(e.slowTimer, 2.2);
+      }
+    }
+    pushChronicle(state, '⚜ Shining Armor alza la ¡Égida de Canterlot! Escudos y torres reforzados.', 'info');
+  } else if (hero.kind === 'hero_cadance') {
+    spawnCombatVfx(state, {
+      kind: 'howl_ring',
+      x: hero.x,
+      y: 24,
+      z: hero.z,
+      elevation: hero.elevation,
+      facing: hero.facing,
+      life: 0.62,
+      maxLife: 0.62,
+      color: PAL.goldPale,
+      radius: 210,
+    });
+    let healedRefugio = 0;
+    for (const ally of state.units) {
+      if (ally.hp <= 0 || Math.abs(ally.x - hero.x) > 210) continue;
+      const friendlyRefugio =
+        ally.faction === 'healthy' && !areFactionsHostile(state, 'canterlot', 'healthy');
+      if (ally.faction === 'canterlot' || friendlyRefugio) {
+        if (friendlyRefugio && (ally.hp < ally.maxHp || ally.viralLoad > 5)) {
+          healedRefugio += 1;
+        }
+        ally.hp = Math.min(ally.maxHp, ally.hp + 110);
+        if (ally.state !== 'mutating') {
+          ally.viralLoad = Math.max(0, ally.viralLoad - 80);
+        }
+        ally.morale = Math.min(100, ally.morale + 30);
+        ally.hasteTimer = Math.max(ally.hasteTimer, 6.0);
+      }
+    }
+    if (healedRefugio > 0) {
+      shiftCanterlotRefugioTrust(state, Math.min(18, healedRefugio * 6), (n, p) =>
+        notifyDiplomacyTransition(state, n, p),
+      );
+    }
+    for (const c of state.corpses) {
+      if (!c.incinerated && c.elevation === hero.elevation && Math.abs(c.x - hero.x) <= 185) {
+        c.incinerated = true;
+        c.burnedTimer = 2.0;
+        state.stats.corpsesIncinerated += 1;
+      }
+    }
+    for (let i = 0; i < 20; i++) {
+      spawnParticle(state, {
+        x: hero.x + rng.range(-140, 140),
+        y: rng.range(8, 34),
+        z: rng.range(0.2, 0.8),
+        elevation: hero.elevation,
+        vx: rng.range(-12, 12),
+        vy: rng.range(26, 68),
+        size: 2.5,
+        color: rng.pick([PAL.goldPale, PAL.coatRose, PAL.parchment]),
+        life: 0.78,
+        maxLife: 0.78,
+        gravity: -16,
+        kind: 'heal',
+      });
+    }
+    pushChronicle(state, '⚜ Princesa Cadance entona el ¡Cántico del Relicario!', 'info');
+  } else if (hero.kind === 'hero_twilight') {
+    spawnCombatVfx(state, {
+      kind: 'howl_ring',
+      x: hero.x,
+      y: 24,
+      z: hero.z,
+      elevation: hero.elevation,
+      facing: hero.facing,
+      life: 0.56,
+      maxLife: 0.56,
+      color: PAL.goldBright,
+      radius: 160,
+    });
+    if (hero.elevation === 'valley') addMyceliumAt(state, hero.x, -0.55, 165);
+    for (const v of state.veins) {
+      if (v.corrupted && Math.abs(v.x - hero.x) <= 210) {
+        v.corrupted = false;
+        v.corruptProgress = 0;
+        spawnFloatingText(state, v.x, 30, 'VETA PURIFICADA', PAL.goldPale, 1.4);
+      }
+    }
+    for (const u of state.units) {
+      if (u.hp <= 0 || Math.abs(u.x - hero.x) > 165) continue;
+      if (areFactionsHostile(state, 'canterlot', u.faction)) {
+        damageUnit(state, u, 96, 26, 0, 'canterlot', rng, hero, { cauterize: true, isSplash: true });
+      } else if (u.state !== 'mutating') {
+        u.viralLoad = Math.max(0, u.viralLoad - 65);
+      }
+    }
+    for (let i = 0; i < 20; i++) {
+      spawnParticle(state, {
+        x: hero.x + rng.range(-120, 120),
+        y: rng.range(6, 30),
+        z: rng.range(0.2, 0.8),
+        elevation: hero.elevation,
+        vx: rng.range(-16, 16),
+        vy: rng.range(36, 86),
+        size: 2.5,
+        color: rng.pick([PAL.goldPale, PAL.coatPlum, PAL.royalCrimsonLight]),
+        life: 0.72,
+        maxLife: 0.72,
+        gravity: -20,
+        kind: 'spark',
+      });
+    }
+    pushChronicle(state, '⚜ Twilight Sparkle canaliza ¡Purga de la Archivista!', 'info');
   } else if (hero.kind === 'spire_commander') {
-    // CANTERLOT APEX HERO [R]: Juicio de la Aguja!
+    const nightBoost = state.isNight || state.lunarEvent === 'vigilia_lunar' ? 1.25 : 1.0;
     spawnCombatVfx(state, {
       kind: 'howl_ring',
       x: hero.x,
@@ -987,45 +1221,48 @@ export function triggerHeroSkill(
       facing: hero.facing,
       life: 0.56,
       maxLife: 0.56,
-      color: PAL.goldBright,
-      radius: 165,
+      color: state.isNight ? PAL.bone : PAL.goldBright,
+      radius: 170,
     });
-    if (hero.elevation === 'valley') addMyceliumAt(state, hero.x, -0.5, 165);
+    if (hero.elevation === 'valley') addMyceliumAt(state, hero.x, -0.5, 170);
     for (const ally of state.units) {
-      if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 185) {
+      if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 190) {
         ally.hp = Math.min(ally.maxHp, ally.hp + 65);
         ally.hasteTimer = Math.max(ally.hasteTimer, 6.0);
       }
     }
     for (const e of state.units) {
-      if (areFactionsHostile(state, 'canterlot', e.faction) && e.hp > 0 && Math.abs(e.x - hero.x) <= 165) {
-        damageUnit(state, e, 88, 22, 0, 'canterlot', rng, hero, { cauterize: true, isSplash: true });
+      if (areFactionsHostile(state, 'canterlot', e.faction) && e.hp > 0 && Math.abs(e.x - hero.x) <= 170) {
+        damageUnit(state, e, Math.round(94 * nightBoost), 24, 0, 'canterlot', rng, hero, {
+          cauterize: true,
+          isSplash: true,
+        });
       }
     }
     for (const c of state.corpses) {
-      if (!c.incinerated && c.elevation === hero.elevation && Math.abs(c.x - hero.x) <= 165) {
+      if (!c.incinerated && c.elevation === hero.elevation && Math.abs(c.x - hero.x) <= 170) {
         c.incinerated = true;
         c.burnedTimer = 2.0;
         state.stats.corpsesIncinerated += 1;
       }
     }
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 22; i++) {
       spawnParticle(state, {
-        x: hero.x + rng.range(-130, 130),
-        y: rng.range(6, 30),
+        x: hero.x + rng.range(-135, 135),
+        y: rng.range(6, 32),
         z: rng.range(0.2, 0.8),
         elevation: hero.elevation,
         vx: rng.range(-14, 14),
-        vy: rng.range(34, 84),
+        vy: rng.range(34, 86),
         size: 2.5,
-        color: rng.pick([PAL.goldPale, PAL.goldBright, PAL.royalCrimsonLight]),
+        color: rng.pick([PAL.bone, PAL.goldPale, PAL.ironLight]),
         life: 0.72,
         maxLife: 0.72,
         gravity: -20,
         kind: 'spark',
       });
     }
-    pushChronicle(state, `⚜ ${UNIT_SPECS[hero.kind].name} desata ¡Juicio de la Aguja!`, 'info');
+    pushChronicle(state, '☾ Princesa Luna desata ¡Juicio Lunar sobre el campo!', 'info');
   } else if (hero.kind === 'apex_moth') {
     let centerTargetX = hero.x - 110;
     let bestD = 320;
@@ -1079,7 +1316,40 @@ export function triggerHeroSkill(
       brood.hp = Math.round(brood.maxHp * 0.65);
       brood.frenzyTimer = 5.5;
     }
-    pushChronicle(state, `☣ ${UNIT_SPECS[hero.kind].name} desata ¡Lluvia de Quistes!`, 'horror');
+    pushChronicle(state, '☣ Fluttershy (Madre Polilla) desata ¡Enjambre de Polilla!', 'horror');
+  } else if (hero.kind === 'apex_pinkie') {
+    emitSound(state, 'hysteria_shriek', hero.x, 0.95);
+    spawnCombatVfx(state, {
+      kind: 'howl_ring',
+      x: hero.x,
+      y: 18,
+      z: hero.z,
+      elevation: hero.elevation,
+      facing: hero.facing,
+      life: 0.5,
+      maxLife: 0.5,
+      color: PAL.bloodBright,
+      radius: 170,
+    });
+    spawnGoreBurst(state, hero.x, 14, hero.z, 18, rng, true, hero.elevation);
+    applyMoraleDeltaNear(state, hero.x, 260, 'healthy', -26);
+    for (const ally of state.units) {
+      if (ally.faction === 'infected' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 220) {
+        ally.alerted = true;
+        ally.frenzyTimer = Math.max(ally.frenzyTimer, 7.0);
+      }
+    }
+    for (const e of state.units) {
+      if (
+        areFactionsHostile(state, 'infected', e.faction) &&
+        e.hp > 0 &&
+        e.elevation === hero.elevation &&
+        Math.abs(e.x - hero.x) <= 155
+      ) {
+        damageUnit(state, e, 58, 14, 22, 'infected', rng, hero, { isSplash: true });
+      }
+    }
+    pushChronicle(state, '☠ Pinkie Pie estalla en ¡Fiesta de Sangre! La horda ruge en frenesí.', 'horror');
   } else if (hero.kind === 'apex_chimera') {
     spawnCombatVfx(state, {
       kind: 'howl_ring',
@@ -1090,7 +1360,7 @@ export function triggerHeroSkill(
       facing: hero.facing,
       life: 0.52,
       maxLife: 0.52,
-      color: PAL.bloodBright,
+      color: PAL.royalCrimsonLight,
       radius: 125,
     });
     spawnGoreBurst(state, hero.x, 16, hero.z, 22, rng, true, hero.elevation);
@@ -1126,8 +1396,129 @@ export function triggerHeroSkill(
     }
     hero.hp = Math.min(hero.maxHp, hero.hp + Math.min(125, healTotal));
     hero.frenzyTimer = Math.max(hero.frenzyTimer, 5.5);
-    pushChronicle(state, `☠ ${UNIT_SPECS[hero.kind].name} ruge ¡Bramido del Abismo!`, 'horror');
+    pushChronicle(state, '☠ Rarity alza la ¡Catedral de Cristal Corrupto!', 'horror');
   }
 
+  return true;
+}
+
+/**
+ * Checks whether the once-per-match Phase IV / Siege Crisis awakening of
+ * Princess Celestia (Juicio Solar) is available for invocation.
+ */
+export function canTriggerCelestiaJudgment(
+  state: WorldState,
+  faction: PlayableFaction | null,
+): { ok: boolean; reason?: string } {
+  if (state.celestiaEvent.triggered) {
+    return { ok: false, reason: 'El Sello de Celestia ya fue consumido en esta partida' };
+  }
+  if (faction === 'infected') {
+    return { ok: false, reason: 'La Plaga no puede invocar el Juicio Solar' };
+  }
+  const baseCrisis =
+    state.outbreakPhase >= 3 &&
+    (state.healthyBase.hp <= state.healthyBase.maxHp * 0.55 ||
+      Boolean(state.canterlotBase && state.canterlotBase.hp <= state.canterlotBase.maxHp * 0.55));
+  if (state.outbreakPhase < 4 && !baseCrisis) {
+    return { ok: false, reason: 'Requiere Fase IV o asedio crítico (<55% Bastión/Aguja)' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Awakens Princess Celestia's Sealed Solar Judgment once per match:
+ * tears open the ash sky for 7.5s with a sweeping antique-gold Pillar of Judgment,
+ * scorches mycelium & corpses, purges viral load, heals Refugio & Canterlot, and
+ * plays the tragic Celestia <-> Luna/Twilight/Applejack dialogue!
+ */
+export function triggerCelestiaJudgment(
+  state: WorldState,
+  rng: SeededRng,
+  invokedBy: PlayableFaction | null = state.playerFaction,
+): boolean {
+  const check = canTriggerCelestiaJudgment(state, invokedBy);
+  if (!check.ok) return false;
+
+  const ev = state.celestiaEvent;
+  ev.triggered = true;
+  ev.active = true;
+  ev.duration = 7.5;
+  ev.timer = ev.duration;
+  ev.beamX = Math.max(state.biomeRefugioEnd - 80, 980);
+  ev.tickTimer = 0.05;
+  state.stats.celestiaAwakened = true;
+
+  emitSound(state, 'celestia_awakening', state.worldWidth * 0.5, 1.0);
+  pushThreatAlert(state, ev.beamX + 350, '☀ DESPERTAR DE CELESTIA', 'warn', 7.5);
+  pushChronicle(
+    state,
+    '☀ ¡DESPERTAR DE CELESTIA — JUICIO SOLAR! El cielo ceniciento se rasga con fuego dorado antiguo.',
+    'warn',
+  );
+
+  // Instant awe boost between Canterlot & Refugio if Neutral
+  if (state.canterlotBase && state.diplomacy.canterlotRefugioStance === 'neutral') {
+    shiftCanterlotRefugioTrust(state, 25, (n, p) => notifyDiplomacyTransition(state, n, p));
+  }
+
+  // Heartbreaking 2-part canonical exchange (foreshadowing v0.5 El Sol Pálido!)
+  enqueueDialogue(
+    state,
+    {
+      id: 'celestia_awakening_0',
+      speakerId: 'celestia',
+      speakerName: 'Princesa Celestia',
+      speakerTitle: 'La Portadora Sellada',
+      speakerFaction: 'canterlot',
+      listenerId: state.canterlotBase ? 'luna' : 'applejack',
+      listenerName: state.canterlotBase ? 'Princesa Luna' : 'Applejack',
+      text: 'Mis pequeñas ponis... mi sello apenas resiste el alba. Tomad este último fuego... antes de que el sol se apague.',
+      duration: 6.0,
+      tone: 'celestial',
+    },
+    { forceImmediate: true, dedupeKey: 'celestia_awakening_0' },
+  );
+
+  const hasLuna = state.units.some((u) => u.kind === 'spire_commander' && u.hp > 0);
+  const hasTwi = state.units.some((u) => u.kind === 'hero_twilight' && u.hp > 0);
+  const responderId = hasLuna || state.canterlotBase ? 'luna' : hasTwi ? 'twilight_sparkle' : 'applejack';
+  const responderName =
+    responderId === 'luna'
+      ? 'Princesa Luna'
+      : responderId === 'twilight_sparkle'
+        ? 'Twilight Sparkle'
+        : 'Applejack';
+  const responderTitle =
+    responderId === 'luna'
+      ? 'Regente de la Vigilia'
+      : responderId === 'twilight_sparkle'
+        ? 'Archivista de la Cura'
+        : 'Bastión del Huerto';
+  const responderText =
+    responderId === 'luna'
+      ? '¡Hermana, no! ¡Gastar tu último aliento agrietará tu sello... te consumirá en ceniza!'
+      : responderId === 'twilight_sparkle'
+        ? '¡Princesa Celestia! No soporte la fiebre sola allá arriba... ¡aún puedo encontrar la cura!'
+        : 'Por todos los cielos... la mismísima Princesa ha partido las nubes. ¡Aprovechen la luz, muchachas!';
+
+  enqueueDialogue(
+    state,
+    {
+      id: 'celestia_awakening_1',
+      speakerId: responderId,
+      speakerName: responderName,
+      speakerTitle: responderTitle,
+      speakerFaction: responderId === 'applejack' ? 'healthy' : 'canterlot',
+      listenerId: 'celestia',
+      listenerName: 'Princesa Celestia',
+      text: responderText,
+      duration: 5.8,
+      tone: 'tragic',
+    },
+    { dedupeKey: 'celestia_awakening_1' },
+  );
+
+  void rng;
   return true;
 }

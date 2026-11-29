@@ -205,8 +205,13 @@ function getEffectiveSpeed(state: WorldState, u: CombatUnit): number {
     }
   } else if (u.faction === 'infected') {
     if (state.isNight && !isLitAt(state, u.x)) spd *= 1.2;
+    if (state.lunarEvent === 'marea_pesadilla' && u.alerted) spd *= 1.09;
     if (u.elevation === 'valley' && getMyceliumAt(state, u.x) > 0.25 && !spec.isFlying) spd *= 1.12;
     if (u.frenzyTimer > 0) spd *= 1.26;
+  } else if (u.faction === 'canterlot') {
+    if (u.kind === 'spire_commander' && (state.isNight || state.lunarEvent === 'vigilia_lunar')) {
+      spd *= 1.16;
+    }
   }
   return spd;
 }
@@ -515,7 +520,7 @@ function updateCanterlotPonyAI(
   const speed = getEffectiveSpeed(state, u);
   u.morale = 100;
 
-  // Spire Commander passive royal golden pulse every 3.2s
+  // Princess Luna (spire_commander) passive lunar-solar royal pulse every 3.2s
   if (u.kind === 'spire_commander') {
     u.stateTimer -= dt;
     if (u.stateTimer <= 0) {
@@ -540,9 +545,88 @@ function updateCanterlotPonyAI(
           facing: u.facing,
           life: 0.36,
           maxLife: 0.36,
-          color: PAL.goldPale,
+          color: state.isNight ? PAL.bone : PAL.goldPale,
           radius: 95,
         });
+      }
+    }
+  } else if (u.kind === 'hero_shining') {
+    // Shining Armor: passive shield-bastion ward healing nearby Canterlot units & towers every 3.6s
+    u.stateTimer -= dt;
+    if (u.stateTimer <= 0) {
+      u.stateTimer = 3.6;
+      for (const ally of state.units) {
+        if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - u.x) <= 130) {
+          ally.hp = Math.min(ally.maxHp, ally.hp + 18);
+        }
+      }
+      for (const node of state.buildNodes) {
+        if (node.tower && node.tower.faction === 'canterlot' && Math.abs(node.x - u.x) <= 165) {
+          node.tower.hp = Math.min(node.tower.maxHp, node.tower.hp + 35);
+        }
+      }
+    }
+  } else if (u.kind === 'hero_cadance') {
+    // Princess Cadance: heals & purges Canterlot AND non-hostile Refugio allies, cultivating Truce trust!
+    u.stateTimer -= dt;
+    if (u.stateTimer <= 0) {
+      u.stateTimer = 2.6;
+      let healedAny = false;
+      let healedRefugio = false;
+      for (const ally of state.units) {
+        if (ally.hp <= 0 || Math.abs(ally.x - u.x) > 155) continue;
+        const friendlyRefugio =
+          ally.faction === 'healthy' && !areFactionsHostile(state, 'canterlot', 'healthy');
+        if (ally.faction === 'canterlot' || friendlyRefugio) {
+          if (ally.hp < ally.maxHp || ally.viralLoad > 4) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + 26);
+            if (ally.state !== 'mutating') ally.viralLoad = Math.max(0, ally.viralLoad - 20);
+            ally.morale = Math.min(100, ally.morale + 10);
+            healedAny = true;
+            if (friendlyRefugio) healedRefugio = true;
+          }
+        }
+      }
+      if (healedRefugio) {
+        shiftCanterlotRefugioTrust(state, 3, (n, p) => notifyDiplomacyTransition(state, n, p));
+      }
+      if (healedAny) {
+        spawnCombatVfx(state, {
+          kind: 'howl_ring',
+          x: u.x,
+          y: 16,
+          z: u.z,
+          elevation: u.elevation,
+          facing: u.facing,
+          life: 0.4,
+          maxLife: 0.4,
+          color: PAL.goldPale,
+          radius: 105,
+        });
+      }
+    }
+  } else if (u.kind === 'hero_twilight') {
+    // Twilight Sparkle: passively purges viral load & cleanses corrupted Desert veins!
+    u.stateTimer -= dt;
+    if (u.stateTimer <= 0) {
+      u.stateTimer = 2.8;
+      for (const ally of state.units) {
+        if (ally.hp > 0 && !areFactionsHostile(state, 'canterlot', ally.faction) && Math.abs(ally.x - u.x) <= 135) {
+          if (ally.state !== 'mutating' && ally.viralLoad > 0) {
+            ally.viralLoad = Math.max(0, ally.viralLoad - 16);
+          }
+        }
+      }
+      if (u.elevation === 'valley') {
+        for (const v of state.veins) {
+          if (v.corrupted && Math.abs(v.x - u.x) <= 190) {
+            v.corruptProgress = Math.max(0, v.corruptProgress - 32);
+            if (v.corruptProgress <= 0) {
+              v.corrupted = false;
+              spawnFloatingText(state, v.x, 28, 'VETA PURIFICADA', PAL.goldPale, 1.4);
+            }
+          }
+        }
       }
     }
   }
@@ -1590,15 +1674,28 @@ function performUnitAttack(
     packMult = Math.max(0.7, 1 - Math.floor(pack / 2) * 0.1);
   }
 
+  const isLunarNight = state.isNight || state.lunarEvent === 'vigilia_lunar';
+  const lunaSpeedMult =
+    attacker.kind === 'spire_commander' && isLunarNight
+      ? 0.78
+      : attacker.faction === 'canterlot' && state.lunarEvent === 'vigilia_lunar'
+        ? 0.88
+        : 1.0;
+  const lunaDamageMult = attacker.kind === 'spire_commander' && isLunarNight ? 1.18 : 1.0;
+
   const hasteMult = attacker.hasteTimer > 0 ? 0.8 : 1.0;
   attacker.attackTimer =
-    spec.attackCooldown * packMult * hasteMult * (attacker.frenzyTimer > 0 ? 0.78 : 1.0);
+    spec.attackCooldown * packMult * hasteMult * lunaSpeedMult * (attacker.frenzyTimer > 0 ? 0.78 : 1.0);
 
   if (spec.attackRange >= 85) {
     const dx = target.x - attacker.x;
     const dy = target.altitude + 12 - (attacker.altitude + 14);
     const dist = Math.max(1, Math.hypot(dx, dy));
-    const isGoldLance = attacker.kind === 'vault_marksman' || attacker.kind === 'spire_commander';
+    const isGoldLance =
+      attacker.kind === 'vault_marksman' ||
+      attacker.kind === 'spire_commander' ||
+      attacker.kind === 'hero_cadance' ||
+      attacker.kind === 'hero_twilight';
     const isBeam = attacker.kind === 'purifier' || attacker.kind === 'hero_crown';
     const isBile = attacker.faction === 'infected';
     const isCrossbow = attacker.kind === 'crossbow';
@@ -1617,15 +1714,24 @@ function performUnitAttack(
       targetX: target.x,
       targetY: target.altitude + 12,
       targetId: target.id,
-      damage: spec.attackDamage * totalDamageMult,
+      damage: spec.attackDamage * totalDamageMult * lunaDamageMult,
       armorPen: spec.armorPen,
       viralInflict: spec.viralInflict,
-      splashRadius: attacker.kind === 'apex_moth' ? 32 : attacker.kind === 'spire_commander' ? 28 : 0,
+      splashRadius:
+        attacker.kind === 'apex_moth'
+          ? 32
+          : attacker.kind === 'spire_commander'
+            ? 28
+            : attacker.kind === 'hero_twilight'
+              ? 24
+              : 0,
       canHitAir: Boolean(spec.canHitAir),
       life: 1.8,
       maxLife: 1.8,
       color: isGoldLance
-        ? PAL.goldBright
+        ? attacker.kind === 'spire_commander' && isLunarNight
+          ? PAL.bone
+          : PAL.goldBright
         : isBeam
           ? PAL.tallowPale
           : isBile
@@ -1650,12 +1756,13 @@ function performUnitAttack(
     const cauterizesMelee =
       attacker.kind === 'solar_halberdier' ||
       attacker.kind === 'royal_seraph' ||
-      attacker.kind === 'marble_sentinel';
+      attacker.kind === 'marble_sentinel' ||
+      attacker.kind === 'hero_shining';
 
     damageUnit(
       state,
       target,
-      spec.attackDamage * totalDamageMult * nightDarkBonus,
+      spec.attackDamage * totalDamageMult * nightDarkBonus * lunaDamageMult,
       spec.armorPen + ripperShadowPen,
       spec.viralInflict,
       attacker.faction,
@@ -1664,11 +1771,17 @@ function performUnitAttack(
       { cauterize: cauterizesMelee },
     );
 
-    // CANTERLOT HALBERDIER CLEAVE: sweeps up to 2 extra nearby hostiles for 65% cauterizing damage!
-    if (attacker.kind === 'solar_halberdier' || attacker.kind === 'marble_sentinel') {
+    // CLEAVE SWEEP: Canterlot Halberdier / Sentinel / Shining Armor AND Applejack's heavy orchard swing!
+    if (
+      attacker.kind === 'solar_halberdier' ||
+      attacker.kind === 'marble_sentinel' ||
+      attacker.kind === 'hero_shining' ||
+      attacker.kind === 'hero_applejack'
+    ) {
       let cleaved = 0;
       const cleaveCap = attacker.kind === 'marble_sentinel' ? 3 : 2;
       const cleaveRadius = attacker.kind === 'marble_sentinel' ? 46 : 38;
+      const cleaveMult = attacker.kind === 'hero_applejack' ? 0.6 : 0.65;
       for (const extra of state.units) {
         if (cleaved >= cleaveCap) break;
         if (extra.id === target.id || extra.hp <= 0) continue;
@@ -1678,13 +1791,13 @@ function performUnitAttack(
           damageUnit(
             state,
             extra,
-            spec.attackDamage * totalDamageMult * 0.65,
+            spec.attackDamage * totalDamageMult * cleaveMult,
             spec.armorPen,
             0,
             attacker.faction,
             rng,
             attacker,
-            { cauterize: true, isSplash: true },
+            { cauterize: cauterizesMelee, isSplash: true },
           );
           cleaved += 1;
         }
@@ -1694,7 +1807,7 @@ function performUnitAttack(
     const vfxKind =
       attacker.faction !== 'infected'
         ? 'slash'
-        : attacker.kind === 'ripper' || attacker.kind === 'apex_chimera'
+        : attacker.kind === 'ripper' || attacker.kind === 'apex_chimera' || attacker.kind === 'apex_pinkie'
           ? 'claw'
           : 'bite';
     spawnCombatVfx(state, {
@@ -1715,6 +1828,9 @@ function performUnitAttack(
       radius: spec.isHero || attacker.kind === 'marble_sentinel' ? 17 : 11,
     });
 
+    if (attacker.kind === 'apex_pinkie' && rng.chance(0.28)) {
+      emitSound(state, 'clown_giggle', attacker.x, 0.72);
+    }
     emitSound(
       state,
       attacker.kind === 'marble_sentinel'
@@ -1758,7 +1874,11 @@ function engageEnemyTower(
     if (u.attackTimer <= 0) {
       u.attackTimer = spec.attackCooldown * (u.hasteTimer > 0 ? 0.8 : 1.0);
       if (spec.attackRange >= 85) {
-        const isGoldLance = u.kind === 'vault_marksman' || u.kind === 'spire_commander';
+        const isGoldLance =
+          u.kind === 'vault_marksman' ||
+          u.kind === 'spire_commander' ||
+          u.kind === 'hero_cadance' ||
+          u.kind === 'hero_twilight';
         const isBeam = u.kind === 'purifier' || u.kind === 'hero_crown';
         const isBile = u.faction === 'infected';
         const startY = u.altitude + 14;
@@ -1863,7 +1983,11 @@ function engageEnemyBase(
     if (u.attackTimer <= 0) {
       u.attackTimer = spec.attackCooldown * (u.hasteTimer > 0 ? 0.8 : 1.0);
       if (spec.attackRange >= 85) {
-        const isGoldLance = u.kind === 'vault_marksman' || u.kind === 'spire_commander';
+        const isGoldLance =
+          u.kind === 'vault_marksman' ||
+          u.kind === 'spire_commander' ||
+          u.kind === 'hero_cadance' ||
+          u.kind === 'hero_twilight';
         const isBeam = u.kind === 'purifier' || u.kind === 'hero_crown';
         const isBile = u.faction === 'infected';
         const startY = u.altitude + 14;

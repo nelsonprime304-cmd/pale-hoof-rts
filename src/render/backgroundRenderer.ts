@@ -53,10 +53,15 @@ export function renderSkyAndParallax(
   let horDay = lerpHex('#84786e', '#b6895c', desertBlend);
   horDay = lerpHex(horDay, '#6e3a38', nestBlend);
 
-  const topCol = lerpHex(topDay, '#0c080b', dark);
-  const upperMidCol = lerpHex(upperMidDay, '#150c10', dark);
-  const midCol = lerpHex(midDay, '#211216', dark);
-  const horCol = lerpHex(horDay, '#3a171c', dark);
+  const celestiaGlow = state.celestiaEvent.active
+    ? Math.sin((state.celestiaEvent.timer / Math.max(0.1, state.celestiaEvent.duration)) * Math.PI)
+    : 0;
+  const effDark = Math.max(0, dark * (1 - celestiaGlow * 0.58));
+
+  const topCol = lerpHex(lerpHex(topDay, '#0c080b', effDark), '#4d371c', celestiaGlow * 0.35);
+  const upperMidCol = lerpHex(lerpHex(upperMidDay, '#150c10', effDark), '#6e4e26', celestiaGlow * 0.38);
+  const midCol = lerpHex(lerpHex(midDay, '#211216', effDark), '#9c7138', celestiaGlow * 0.42);
+  const horCol = lerpHex(lerpHex(horDay, '#3a171c', effDark), '#cfa15a', celestiaGlow * 0.45);
 
   // Smooth multi-stop gothic sky with true 4x4 Bayer ordered halftone dithering (ZERO zipper seams!)
   ctx.fillStyle = topCol;
@@ -71,8 +76,8 @@ export function renderSkyAndParallax(
   ctx.fillStyle = horCol;
   ctx.fillRect(0, 158, viewW, SKY_HORIZON_Y - 158 + 14);
 
-  if (dark > 0.25) {
-    ctx.fillStyle = dark > 0.65 ? PAL.bone : PAL.ashLight;
+  if (effDark > 0.25) {
+    ctx.fillStyle = effDark > 0.65 ? PAL.bone : PAL.ashLight;
     for (let i = 0; i < 42; i++) {
       const sx = (((i * 97 + 19) % viewW) - (Math.floor(camX * 0.04) % viewW) + viewW) % viewW;
       const sy = (i * 43 + 11) % (SKY_HORIZON_Y - 56);
@@ -86,14 +91,41 @@ export function renderSkyAndParallax(
   const celestialArc = Math.sin(((state.dayTime * 2) % 1) * Math.PI);
   const celestialY = Math.round(115 - celestialArc * 78);
   if (state.isNight) {
-    pEllipse(ctx, celestialX, celestialY, 16, 16, PAL.bloodDark);
-    pEllipse(ctx, celestialX, celestialY, 13, 13, PAL.bloodMid);
-    pEllipse(ctx, celestialX - 2, celestialY - 2, 9, 9, PAL.bloodFresh);
-    px(ctx, celestialX + 4, celestialY + 3, PAL.bloodDark, 4, 3);
-    px(ctx, celestialX - 6, celestialY + 4, PAL.bloodDark, 3, 2);
+    if (state.lunarEvent === 'vigilia_lunar') {
+      // Luna's Vigil: solemn antique-silver lunar eclipse halo & crescent rim (ZERO neon!)
+      pEllipse(ctx, celestialX, celestialY, 22, 22, 'rgba(200, 188, 168, 0.14)');
+      pEllipse(ctx, celestialX, celestialY, 18, 18, PAL.ironLight);
+      pEllipse(ctx, celestialX + 3, celestialY - 1, 14, 14, PAL.abyss);
+      pEllipse(ctx, celestialX + 1, celestialY, 11, 11, PAL.bloodDark);
+      pEllipse(ctx, celestialX - 1, celestialY - 1, 8, 8, PAL.bloodMid);
+    } else {
+      pEllipse(ctx, celestialX, celestialY, 16, 16, PAL.bloodDark);
+      pEllipse(ctx, celestialX, celestialY, 13, 13, PAL.bloodMid);
+      pEllipse(ctx, celestialX - 2, celestialY - 2, 9, 9, PAL.bloodFresh);
+      px(ctx, celestialX + 4, celestialY + 3, PAL.bloodDark, 4, 3);
+      px(ctx, celestialX - 6, celestialY + 4, PAL.bloodDark, 3, 2);
+    }
   } else {
     pEllipse(ctx, celestialX, celestialY, 13, 13, PAL.tallowMid);
     pEllipse(ctx, celestialX, celestialY, 9, 9, PAL.tallowPale);
+  }
+
+  // Celestia Awakening: Cracked Veiled Sun-Seal opening directly above the Pillar of Judgment!
+  if (state.celestiaEvent.active) {
+    const sx = Math.round(state.celestiaEvent.beamX - camX);
+    if (sx > -160 && sx < viewW + 160) {
+      pEllipse(ctx, sx, 44, 36, 36, 'rgba(214, 164, 78, 0.16)');
+      pEllipse(ctx, sx, 44, 24, 24, PAL.goldMid);
+      pEllipse(ctx, sx, 44, 18, 18, PAL.goldBright);
+      pEllipse(ctx, sx, 44, 12, 12, PAL.goldPale);
+      // Cracked seal band across the veiled sun-disc
+      px(ctx, sx - 20, 42, PAL.woodDark, 40, 4);
+      px(ctx, sx - 16, 43, PAL.parchment, 32, 2);
+      // Antique cathedral sun rays
+      for (let r = -2; r <= 2; r++) {
+        pLine(ctx, sx + r * 6, 44, sx + r * 28, SKY_HORIZON_Y + 6, 'rgba(237, 213, 156, 0.28)', 2);
+      }
+    }
   }
 
   const cloudCol = lerpHex(

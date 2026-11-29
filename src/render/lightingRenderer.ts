@@ -136,6 +136,16 @@ export class PixelLightingRenderer {
       });
     }
 
+    if (state.celestiaEvent.active) {
+      const bx = state.celestiaEvent.beamX - camX;
+      lights.push({
+        x: bx,
+        y: ROAD_TOP_Y - 40,
+        r: 285 + flick * 2,
+        warmth: 1,
+      });
+    }
+
     for (const c of state.corpses) {
       if (!c.incinerated || c.burnedTimer <= 0.2) continue;
       const sx = c.x - camX;

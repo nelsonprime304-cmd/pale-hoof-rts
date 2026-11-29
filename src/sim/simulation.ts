@@ -22,7 +22,9 @@ import {
   updateProjectiles,
 } from './combat';
 import { updateCommanderAI } from './commanderAI';
+import { canTriggerCelestiaJudgment, triggerCelestiaJudgment } from './commands';
 import { updateContagionAndCorpses } from './contagion';
+import { enqueueDialogue, updateDialogueSystem } from './dialogue';
 import { updateTowersAndBases } from './towers';
 import { updateUnits } from './unitAI';
 
@@ -38,11 +40,12 @@ export function stepSimulation(state: WorldState, dt: number, rng: SeededRng): v
     state.threatHornCooldown = Math.max(0, state.threatHornCooldown - dt);
   }
 
-  // 1. Day/Night cycle & smooth Blood-Moon darkness curve
+  // 1. Day/Night cycle, smooth Blood-Moon darkness curve & Nocturnal Events of Luna
   updateDayNightCycle(state, dt);
 
-  // 2. Outbreak Phase progression (Phases I -> IV)
+  // 2. Outbreak Phase progression (Phases I -> IV) & Phase IV Awakening of Celestia
   updateOutbreakPhase(state);
+  updateCelestiaEvent(state, dt, rng);
 
   // 3. Desert Weather system (Clear / Sandstorm / Spore Rain)
   updateWeather(state, dt, rng);
@@ -69,7 +72,8 @@ export function stepSimulation(state: WorldState, dt: number, rng: SeededRng): v
   // 9. Strategic AI Commanders & Wave Director
   updateCommanderAI(state, dt, rng);
 
-  // 10. Subtle Atmospheric Biome Motes + Transient VFX
+  // 10. Tragic Ex-Friend Battlefield Dialogues, Atmospheric Biome Motes & Transient VFX
+  updateDialogueSystem(state, dt);
   emitBiomeAmbientMotes(state, rng);
   updateTransientEffects(state, dt);
 }
@@ -98,12 +102,60 @@ function updateDayNightCycle(state: WorldState, dt: number): void {
   state.isNight = state.darkness >= 0.55;
 
   if (!prevNight && state.isNight) {
-    pushChronicle(
-      state,
-      '☾ Cae la Luna de Sangre. Enciendan los faros: en la oscuridad los Infectados se vuelven más feroces.',
-      'horror',
-    );
-    emitSound(state, 'phase_shift', state.worldWidth * 0.5, 0.75);
+    state.lunarEventNightIndex += 1;
+    const hasLunaOrSpire =
+      Boolean(state.canterlotBase && state.canterlotBase.hp > 0) ||
+      state.units.some((u) => u.kind === 'spire_commander' && u.hp > 0);
+    const isVigil = hasLunaOrSpire && state.lunarEventNightIndex % 2 === 1;
+    state.lunarEvent = isVigil ? 'vigilia_lunar' : 'marea_pesadilla';
+
+    emitSound(state, 'lunar_vigil', state.worldWidth * 0.5, 0.85);
+    if (isVigil) {
+      pushChronicle(
+        state,
+        '☾ VIGILIA LUNAR DE PRINCESA LUNA: El eclipse plateado fortalece a Luna y a la Guardia de la Aguja durante la noche.',
+        'warn',
+      );
+      enqueueDialogue(
+        state,
+        {
+          id: `lunar_vigil_${state.lunarEventNightIndex}`,
+          speakerId: 'luna',
+          speakerName: 'Princesa Luna',
+          speakerTitle: 'Regente de la Vigilia',
+          speakerFaction: 'canterlot',
+          text: 'El velo nocturno desciende sobre el valle. ¡Guardia de la Aguja, que brillen vuestras lanzas bajo mi eclipse!',
+          duration: 5.5,
+          tone: 'solemn',
+        },
+        { dedupeKey: `lunar_vigil_${state.lunarEventNightIndex}` },
+      );
+    } else {
+      pushChronicle(
+        state,
+        '☾ MAREA DE PESADILLA: La Luna de Sangre excita a la Plaga en la oscuridad. ¡Enciendan los faros y purguen las sombras!',
+        'horror',
+      );
+      const hasPinkie = state.units.some((u) => u.kind === 'apex_pinkie' && u.hp > 0);
+      enqueueDialogue(
+        state,
+        {
+          id: `nightmare_tide_${state.lunarEventNightIndex}`,
+          speakerId: hasPinkie ? 'pinkie_pie' : 'fluttershy',
+          speakerName: hasPinkie ? 'Pinkie Pie' : 'Fluttershy',
+          speakerTitle: hasPinkie ? 'Heraldo de la Histeria' : 'Madre de la Polilla',
+          speakerFaction: 'infected',
+          text: hasPinkie
+            ? '¡Se apagó el sol, se apagó el sol! ¡Ahora nadie puede vernos cuando abrimos las puertas!'
+            : 'La oscuridad es tan tibia... salgan del refugio, que las polillas ya cantan...',
+          duration: 5.5,
+          tone: 'horror',
+        },
+        { dedupeKey: `nightmare_tide_${state.lunarEventNightIndex}` },
+      );
+    }
+  } else if (prevNight && !state.isNight) {
+    state.lunarEvent = 'none';
   }
 }
 
@@ -126,11 +178,102 @@ function updateOutbreakPhase(state: WorldState): void {
     emitSound(state, 'phase_shift', state.worldWidth * 0.5, 0.95);
     const msgs: Record<1 | 2 | 3 | 4, string> = {
       1: 'FASE I DEL BROTE.',
-      2: '⚠ FASE II DEL BROTE: Purificadores, Desgarradores, Centinelas de Mármol y Héroes Ápex I desbloqueados.',
-      3: '☠ FASE III — COLAPSO: Arcanista de la Corona y Paciente Cero: Coloso Quimérico disponibles.',
-      4: '☠ FASE IV — JUICIO DE CENIZA: Infección total; velocidad de producción y ferocidad al límite.',
+      2: '⚠ FASE II DEL BROTE: Rainbow Dash, Fluttershy, Cadance, Twilight Sparkle y Princesa Luna desbloqueadas.',
+      3: '☠ FASE III — COLAPSO: Zecora y Rarity (Tejedora de Cristal Corrupto) emergen en el frente.',
+      4: '☀ FASE IV — JUICIO DE CENIZA: El Sello de Princesa Celestia tiembla en el cielo ([T] Juicio Solar disponible).',
     };
     pushChronicle(state, msgs[targetPhase], targetPhase >= 3 ? 'horror' : 'warn');
+  }
+}
+
+function updateCelestiaEvent(state: WorldState, dt: number, rng: SeededRng): void {
+  const ev = state.celestiaEvent;
+
+  // Auto-awaken Celestia in Spectator / Infected AI runs once Phase IV or base crisis hits
+  if (!ev.triggered && canTriggerCelestiaJudgment(state, null).ok) {
+    const autoAllowed = state.playerFaction === null || state.playerFaction === 'infected';
+    if (autoAllowed) {
+      ev.autoTriggerTimer -= dt;
+      if (ev.autoTriggerTimer <= 0) {
+        triggerCelestiaJudgment(state, rng, null);
+      }
+    }
+  }
+
+  if (!ev.active) return;
+
+  ev.timer -= dt;
+  ev.tickTimer -= dt;
+  const progress = Math.max(0, Math.min(1, 1 - ev.timer / Math.max(0.1, ev.duration)));
+  const startX = Math.max(920, state.biomeRefugioEnd - 120);
+  const endX = Math.min(state.worldWidth - 260, state.biomeDesiertoEnd + 420);
+  ev.beamX = startX + (endX - startX) * progress;
+
+  // Drift burning antique-gold ash cinders along the sweeping Solar Cathedral Pillar
+  if (rng.chance(0.75)) {
+    spawnParticle(state, {
+      x: ev.beamX + rng.range(-78, 78),
+      y: rng.range(10, 170),
+      z: rng.range(0.12, 0.88),
+      elevation: 'valley',
+      vx: rng.range(-18, 22),
+      vy: rng.range(-26, 20),
+      size: rng.chance(0.45) ? 3 : 2,
+      color: rng.pick([PAL.goldPale, PAL.goldBright, PAL.parchment, PAL.tallowMid]),
+      life: 0.72,
+      maxLife: 0.72,
+      gravity: 16,
+      kind: 'spark',
+    });
+  }
+
+  if (ev.tickTimer <= 0) {
+    ev.tickTimer = 0.42;
+    const beamRad = 155;
+    addMyceliumAt(state, ev.beamX, -0.45, beamRad);
+
+    for (const u of state.units) {
+      if (u.hp <= 0 || Math.abs(u.x - ev.beamX) > beamRad) continue;
+      if (u.faction === 'infected') {
+        damageUnit(state, u, 68, 24, 0, 'canterlot', rng, undefined, {
+          cauterize: true,
+          isSplash: true,
+        });
+      } else {
+        u.hp = Math.min(u.maxHp, u.hp + 42);
+        if (u.state !== 'mutating') {
+          u.viralLoad = Math.max(0, u.viralLoad - 45);
+        }
+        u.morale = Math.min(100, u.morale + 25);
+        u.hasteTimer = Math.max(u.hasteTimer, 3.0);
+      }
+    }
+
+    for (const c of state.corpses) {
+      if (!c.incinerated && Math.abs(c.x - ev.beamX) <= beamRad) {
+        c.incinerated = true;
+        c.burnedTimer = 2.4;
+        state.stats.corpsesIncinerated += 1;
+      }
+    }
+
+    for (const v of state.veins) {
+      if (v.corrupted && Math.abs(v.x - ev.beamX) <= beamRad) {
+        v.corrupted = false;
+        v.corruptProgress = 0;
+        spawnFloatingText(state, v.x, 30, 'VETA PURIFICADA', PAL.goldPale, 1.4);
+      }
+    }
+  }
+
+  if (ev.timer <= 0) {
+    ev.active = false;
+    ev.timer = 0;
+    pushChronicle(
+      state,
+      '☀ La grieta solar de Celestia se cierra entre cenizas... el sello en lo alto queda mortalmente agrietado.',
+      'warn',
+    );
   }
 }
 
