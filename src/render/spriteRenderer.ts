@@ -608,50 +608,152 @@ export class PixelSpriteEngine {
     screenX: number,
     groundY: number,
   ): void {
-    const sw = 30;
-    const sh = 26;
+    const sw = 42;
+    const sh = 32;
     const s = this.sctx;
     s.clearRect(0, 0, this.scratch.width, this.scratch.height);
-    const cx = 15;
-    const by = 21;
+    const cx = 21;
+    const by = 27;
 
-    dest.fillStyle = 'rgba(11, 8, 9, 0.34)';
-    dest.fillRect(Math.round(screenX - 6), Math.round(groundY - 2), 12, 3);
+    // Ground shadow scales softly with altitude for soaring vultures
+    const shadowHalfW = f.kind === 'carrion_vulture' ? Math.max(4, Math.round(9 - f.altitude * 0.045)) : 6;
+    dest.fillStyle = f.altitude > 20 ? 'rgba(11, 8, 9, 0.22)' : 'rgba(11, 8, 9, 0.36)';
+    dest.fillRect(Math.round(screenX - shadowHalfW), Math.round(groundY - 2), shadowHalfW * 2, 3);
+
+    const moving = Math.abs(f.vx) > 2;
 
     if (f.kind === 'ash_beetle') {
-      const leg = Math.round(Math.sin(f.animTime * 14));
+      const leg = moving ? Math.round(Math.sin(f.animTime * 16)) : 0;
+      const antTwitch = !moving && Math.sin(f.animTime * 5 + f.id) > 0.65 ? 1 : 0;
+      // 6 crisp legs (only scuttle when actually walking!)
+      px(s, cx - 5 + leg, by - 1, PAL.ink, 2, 2);
+      px(s, cx - 1 - leg, by - 1, PAL.ink, 2, 2);
+      px(s, cx + 3 + leg, by - 1, PAL.ink, 2, 2);
+      // Domed ash-carapace with subtle dust ridge & head
       pEllipse(s, cx, by - 3, 5, 3, PAL.slateDark);
       px(s, cx - 3, by - 5, PAL.sandMid, 5, 2);
-      px(s, cx - 4 + leg, by - 1, PAL.ink, 2, 2);
-      px(s, cx + 2 - leg, by - 1, PAL.ink, 2, 2);
+      px(s, cx - 1, by - 6, PAL.boneShadow, 2, 1);
+      px(s, cx + 4, by - 3, PAL.abyss, 2, 2);
+      // Tiny foraging antennae
+      px(s, cx + 6, by - 4 - antTwitch, PAL.sandDark, 2, 1);
+      px(s, cx + 6, by - 2, PAL.sandDark, 1, 1);
     } else if (f.kind === 'amber_scorpion') {
-      const leg = Math.round(Math.sin(f.animTime * 10));
+      const leg = moving ? Math.round(Math.sin(f.animTime * 12)) : 0;
+      const tailSway = Math.round(Math.sin(f.animTime * (f.state === 'attacking' ? 10 : 2.1) + f.id));
+      const strike = f.state === 'attacking' && f.attackTimer > 0.95 ? 2 : 0;
+      // Articulated legs (still when basking!)
+      px(s, cx - 4 + leg, by - 1, PAL.sandAbyss, 2, 2);
+      px(s, cx - 1 - leg, by - 1, PAL.sandAbyss, 2, 2);
+      px(s, cx + 2 + leg, by - 1, PAL.sandAbyss, 2, 2);
+      // Segmented dark-amber thorax
       pEllipse(s, cx, by - 3, 6, 3, PAL.amberDark);
-      px(s, cx - 3, by - 5, PAL.amberMid, 6, 2);
-      // Curved arched stinger tail
-      pLine(s, cx - 5, by - 4, cx - 8, by - 10, PAL.amberDark, 2);
-      pLine(s, cx - 8, by - 10, cx - 3, by - 12, PAL.amberLight, 2);
-      px(s, cx - 1, by - 12, PAL.amberGlint, 2, 2);
-      // Front pincers
-      px(s, cx + 6, by - 5, PAL.amberMid, 4, 2);
-      px(s, cx + 6, by - 2, PAL.amberMid, 4, 2);
-      px(s, cx - 3 + leg, by - 1, PAL.sandAbyss, 2, 2);
-      px(s, cx + 2 - leg, by - 1, PAL.sandAbyss, 2, 2);
+      px(s, cx - 4, by - 5, PAL.amberMid, 7, 2);
+      px(s, cx - 2, by - 5, PAL.amberLight, 2, 1);
+      // Curved arched segmented stinger tail with glowing amber barb
+      pLine(s, cx - 5, by - 4, cx - 9, by - 9 + tailSway, PAL.amberDark, 2);
+      pLine(s, cx - 9, by - 9 + tailSway, cx - 4 + strike, by - 12 + tailSway, PAL.amberMid, 2);
+      px(s, cx - 2 + strike, by - 12 + tailSway, PAL.amberLight, 2, 2);
+      px(s, cx + strike, by - 12 + tailSway, PAL.amberGlint, 1, 1);
+      // Expressive front pincers (snap open wider when defending!)
+      const pincerOpen = f.state === 'attacking' ? 1 : 0;
+      pLine(s, cx + 5, by - 4, cx + 9 + strike, by - 6 - pincerOpen, PAL.amberMid, 2);
+      pLine(s, cx + 5, by - 2, cx + 9 + strike, by - 1 + pincerOpen, PAL.amberDark, 2);
+      px(s, cx + 9 + strike, by - 6 - pincerOpen, PAL.amberLight, 2, 1);
+      px(s, cx + 9 + strike, by - 1 + pincerOpen, PAL.amberLight, 2, 1);
     } else {
-      // Carrion Vulture (circling or pecking corpses)
-      const flap = Math.round(Math.sin(f.animTime * 9) * 5);
-      pEllipse(s, cx, by - 7, 5, 3, PAL.shadow);
-      // Bare pale vulture neck & hooked beak
-      px(s, cx + 4, by - 9, PAL.fleshSick, 3, 3);
-      px(s, cx + 7, by - 9, PAL.bone, 3, 2);
-      px(s, cx + 9, by - 8, PAL.boneShadow, 1, 2);
-      if (f.altitude > 6) {
-        pLine(s, cx - 1, by - 8, cx - 9, by - 11 + flap, PAL.slateDark, 3);
-        pLine(s, cx + 1, by - 8, cx + 8, by - 12 - flap, PAL.slateMid, 2);
+      // Carrion Vulture — multi-phase gothic bird animation (glide / thermal flap / stoop / grounded peck!)
+      if (f.altitude > 5) {
+        const isClimbing = f.state === 'fleeing' || f.altitude < 48;
+        const isStooping = f.state === 'scavenging' && f.altitude < 55;
+        // Real vultures soar wide ~70% of the time, punctuated by slow heavy wingbeats!
+        const soarCycle = (f.animTime * 0.55 + f.id * 0.7) % 1;
+        const activeFlap = isClimbing || soarCycle < 0.34;
+        const flapPhase = isClimbing
+          ? f.animTime * 11.5 + f.id
+          : soarCycle * (Math.PI * 4 / 0.34); // exactly 2 smooth beats per cycle!
+        const sinF = activeFlap ? Math.sin(flapPhase) : Math.sin(f.animTime * 2.2 + f.id) * 0.14;
+        const cosF = activeFlap ? Math.cos(flapPhase) : 0;
+        const bodyBob = activeFlap ? Math.round(-sinF * 1.4) : 0;
+        const vy = by - 13 + bodyBob;
+
+        // 1. Far wing (darker shadow plumage behind torso for genuine 3D depth)
+        const glideLift = activeFlap ? 0 : 5;
+        const farTipY = vy - Math.round(sinF * 8) - glideLift - (isStooping ? 3 : 2);
+        const farMidY = vy - Math.round(sinF * 4) - Math.floor(glideLift * 0.5) - 2;
+        pLine(s, cx - 2, vy - 1, cx - 8, farMidY, PAL.abyss, 3);
+        pLine(s, cx - 8, farMidY, cx - 14, farTipY, PAL.shadow, 2);
+        // Splayed far primary tip feathers
+        px(s, cx - 16, farTipY - 1, PAL.slateDark, 2, 1);
+        px(s, cx - 15, farTipY + 1, PAL.slateDark, 2, 1);
+
+        // 2. Fanned gothic tail feathers
+        pLine(s, cx - 4, vy + 1, cx - 10, vy + 2 - Math.round(sinF * 1), PAL.shadow, 3);
+        px(s, cx - 12, vy + 1, PAL.slateDark, 2, 1);
+        px(s, cx - 11, vy + 3, PAL.slateDark, 2, 1);
+
+        // 3. Dark feathered body + pale ruffed vulture collar
+        pEllipse(s, cx, vy, 6, 3, PAL.shadow);
+        px(s, cx - 3, vy - 2, PAL.slateDark, 6, 2);
+        px(s, cx + 4, vy - 2, PAL.boneShadow, 2, 3); // Neck ruff
+
+        // 4. Bare hunched fleshy neck & hooked carrion beak
+        px(s, cx + 6, vy - 2, PAL.fleshSick, 4, 2);
+        px(s, cx + 9, vy - 2, PAL.bone, 3, 2);
+        px(s, cx + 11, vy - 1, PAL.boneShadow, 1, 2); // Hook tip
+        px(s, cx + 8, vy - 2, PAL.abyss, 1, 1); // Dark eye
+
+        // 5. Dangling talons when landing/stooping
+        if (isStooping) {
+          px(s, cx, vy + 3, PAL.boneShadow, 1, 3);
+          px(s, cx + 2, vy + 3, PAL.boneShadow, 1, 3);
+        }
+
+        // 6. Near wing (layered plumage, articulated wrist bend & feathered primaries!)
+        const nearMidX = cx + (isStooping ? -3 : 1) + Math.round(cosF * 2);
+        const nearMidY = vy - Math.round(sinF * 5) - Math.floor(glideLift * 0.5) - (isStooping ? 3 : 1);
+        const nearTipX = cx + (isStooping ? -10 : -5) + Math.round(cosF * 3);
+        const nearTipY = vy - Math.round(sinF * 10) - glideLift - (isStooping ? 5 : 2);
+        pLine(s, cx + 1, vy - 1, nearMidX, nearMidY, PAL.slateDark, 3);
+        pLine(s, nearMidX, nearMidY, nearTipX, nearTipY, PAL.slateMid, 3);
+        pLine(s, nearMidX, nearMidY - 1, nearTipX, nearTipY - 1, PAL.slateLight, 1);
+        // Splayed dark primary finger feathers at wingtip
+        px(s, nearTipX - 2, nearTipY - 1, PAL.slateDark, 2, 1);
+        px(s, nearTipX - 3, nearTipY + 1, PAL.shadow, 2, 1);
+        px(s, nearTipX - 1, nearTipY + 2, PAL.slateDark, 2, 1);
       } else {
-        pEllipse(s, cx - 2, by - 7, 5, 2, PAL.slateDark);
-        px(s, cx - 1, by - 4, PAL.boneShadow, 1, 4);
-        px(s, cx + 2, by - 4, PAL.boneShadow, 1, 4);
+        // Grounded perched Carrion Vulture — rhythmic head-dip pecking animation!
+        const peckPhase = (f.animTime * 1.9 + f.id) % 1;
+        const pecking = f.state === 'scavenging' && peckPhase < 0.42;
+        const dip = pecking ? Math.round(Math.sin((peckPhase / 0.42) * Math.PI) * 5) : 0;
+        const bodyY = by - 7;
+
+        // Perched scaly vulture legs & claws
+        px(s, cx - 2, by - 4, PAL.boneShadow, 1, 4);
+        px(s, cx + 1, by - 4, PAL.boneShadow, 1, 4);
+        px(s, cx - 2, by - 1, PAL.boneShadow, 3, 1);
+        px(s, cx + 1, by - 1, PAL.boneShadow, 3, 1);
+
+        // Hunched dark torso & layered folded wings + tail
+        pLine(s, cx - 4, bodyY + 1, cx - 10, bodyY + 4, PAL.abyss, 2);
+        pEllipse(s, cx - 1, bodyY, 6, 4, PAL.shadow);
+        pEllipse(s, cx - 2, bodyY, 5, 3, PAL.slateDark);
+        px(s, cx - 5, bodyY - 1, PAL.slateMid, 5, 1);
+        // Pale neck ruff
+        px(s, cx + 3, bodyY - 2 + Math.floor(dip * 0.4), PAL.boneShadow, 3, 3);
+        // Articulated bare neck dipping down into corpse when pecking!
+        pLine(
+          s,
+          cx + 5,
+          bodyY - 1 + Math.floor(dip * 0.4),
+          cx + 8 + (dip > 2 ? 1 : 0),
+          bodyY - 2 + dip,
+          PAL.fleshSick,
+          2,
+        );
+        // Hooked bone beak
+        px(s, cx + 9 + (dip > 2 ? 1 : 0), bodyY - 2 + dip, PAL.bone, 3, 2);
+        px(s, cx + 11 + (dip > 2 ? 1 : 0), bodyY - 1 + dip, PAL.boneShadow, 1, 2);
+        px(s, cx + 8, bodyY - 2 + dip, PAL.abyss, 1, 1);
       }
     }
 

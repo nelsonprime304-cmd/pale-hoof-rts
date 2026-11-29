@@ -200,6 +200,7 @@ export function spawnUnit(
     slowTimer: 0,
     holdAnchorX: stance === 'hold' ? x : null,
     lastAttackProgress: 0,
+    facingLockTimer: 0,
   };
 
   state.units.push(unit);
@@ -502,6 +503,7 @@ export function createInitialWorldState(options: {
       speechGlyph: null,
       speechTimer: 0,
       sheltered: false,
+      facingLockTimer: 0,
     };
     state.civilians.push(civ);
   }
@@ -535,21 +537,30 @@ export function createInitialWorldState(options: {
   for (const fs of faunaSpecs) {
     const isVulture = fs.kind === 'carrion_vulture';
     const isScorpion = fs.kind === 'amber_scorpion';
+    const fz = rng.range(0.18, 0.82);
+    const startFacing: 1 | -1 = rng.chance(0.5) ? 1 : -1;
+    const initTargetX = isVulture
+      ? Math.max(1220, Math.min(2380, fs.x + startFacing * rng.range(240, 420)))
+      : fs.x;
     state.fauna.push({
       id: allocateId(state),
       kind: fs.kind,
       name: fs.name,
       x: fs.x,
-      z: rng.range(0.18, 0.82),
-      altitude: isVulture ? rng.range(58, 92) : 0,
+      z: fz,
+      altitude: isVulture ? rng.range(66, 94) : 0,
       vx: 0,
-      facing: rng.chance(0.5) ? 1 : -1,
+      facing: startFacing,
       hp: isScorpion ? 80 : isVulture ? 48 : 30,
       maxHp: isScorpion ? 80 : isVulture ? 48 : 30,
       state: isVulture ? 'circling' : isScorpion ? 'guarding' : 'foraging',
       homeX: fs.x,
-      targetX: fs.x,
-      stateTimer: rng.range(1.5, 4.5),
+      targetX: initTargetX,
+      targetZ: fz,
+      stateTimer: rng.range(2.5, 6.0),
+      pauseTimer: isVulture ? 0 : rng.range(1.0, 3.8),
+      fleeTimer: 0,
+      facingLockTimer: 0,
       attackTimer: 0,
       animTime: rng.range(0, 6),
       biomassValue: isScorpion ? 36 : isVulture ? 24 : 15,

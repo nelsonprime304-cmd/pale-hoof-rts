@@ -291,4 +291,43 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(enemy.hp).toBeLessThanOrEqual(0);
     expect(guard.hp).toBeGreaterThan(100);
   });
+
+  it('prevents rapid sprite spinning (facing oscillation) on units, civilians, and fauna, and keeps Desert wildlife independent', () => {
+    const state = createInitialWorldState({
+      mode: 'spectator',
+      scenario: 'total_collapse',
+      difficulty: 'cuarentena',
+      seed: 1234,
+    });
+    const rng = new SeededRng(state.seed);
+
+    // Track per-entity facing flips inside rolling 1-second windows over 45 seconds of heavy battle!
+    const lastFacing = new Map<number, number>();
+    const flipsInWindow = new Map<number, number>();
+    let maxFlipsPerSec = 0;
+
+    for (let sec = 0; sec < 45; sec++) {
+      flipsInWindow.clear();
+      for (let f = 0; f < 30; f++) {
+        stepSimulation(state, 1 / 30, rng);
+        for (const e of [...state.units, ...state.civilians, ...state.fauna]) {
+          const prev = lastFacing.get(e.id);
+          if (prev !== undefined && prev !== e.facing) {
+            const count = (flipsInWindow.get(e.id) ?? 0) + 1;
+            flipsInWindow.set(e.id, count);
+            if (count > maxFlipsPerSec) maxFlipsPerSec = count;
+          }
+          lastFacing.set(e.id, e.facing);
+        }
+      }
+    }
+
+    // No unit, civilian, or animal should EVER rapidly spin/flip more than 4 times in 1 second!
+    expect(maxFlipsPerSec).toBeLessThanOrEqual(4);
+
+    // Every surviving Amber Scorpion stays strictly near its own home burrow (never chasing ponies across the Desert!)
+    for (const scorp of state.fauna.filter((f) => f.kind === 'amber_scorpion')) {
+      expect(Math.abs(scorp.x - scorp.homeX)).toBeLessThanOrEqual(80);
+    }
+  });
 });

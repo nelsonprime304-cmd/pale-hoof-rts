@@ -222,6 +222,7 @@ export interface CombatUnit {
   slowTimer: number;
   holdAnchorX: number | null;
   lastAttackProgress: number;
+  facingLockTimer: number;
 }
 
 export interface CivilianPony {
@@ -247,6 +248,7 @@ export interface CivilianPony {
   speechGlyph: string | null;
   speechTimer: number;
   sheltered: boolean;
+  facingLockTimer: number;
 }
 
 export interface DesertFauna {
@@ -263,7 +265,11 @@ export interface DesertFauna {
   state: FaunaAIState;
   homeX: number;
   targetX: number;
+  targetZ: number;
   stateTimer: number;
+  pauseTimer: number;
+  fleeTimer: number;
+  facingLockTimer: number;
   attackTimer: number;
   animTime: number;
   biomassValue: number;

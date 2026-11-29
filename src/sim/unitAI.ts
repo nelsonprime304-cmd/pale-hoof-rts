@@ -52,6 +52,7 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
     if (u.frenzyTimer > 0) u.frenzyTimer = Math.max(0, u.frenzyTimer - dt);
     if (u.bonkCooldown > 0) u.bonkCooldown = Math.max(0, u.bonkCooldown - dt);
     if (u.slowTimer > 0) u.slowTimer = Math.max(0, u.slowTimer - dt);
+    if (u.facingLockTimer > 0) u.facingLockTimer = Math.max(0, u.facingLockTimer - dt);
     if (u.speechTimer > 0) {
       u.speechTimer -= dt;
       if (u.speechTimer <= 0) u.speechGlyph = null;
@@ -271,18 +272,19 @@ function updateHealthyPonyAI(
     const dist = Math.abs(enemy.x - u.x);
     const enemySpec = UNIT_SPECS[enemy.kind];
 
-    // Intelligent Kiting for Crossbowmen & Purifiers against melee threats
+    // Intelligent Kiting with hysteresis (enter < 56px, keep backing off until 82px -> ZERO oscillation!)
+    const wantsKite = u.state === 'kiting' ? dist < 82 : dist < 56;
     if (
       !spec.isFlying &&
       spec.attackRange >= 120 &&
       !enemySpec.isFlying &&
-      dist < 62 &&
-      u.attackTimer > 0.25 &&
+      wantsKite &&
+      u.attackTimer > 0.22 &&
       u.x > HEALTHY_BASE_X + 60
     ) {
       u.state = 'kiting';
       const awayDir: 1 | -1 = enemy.x >= u.x ? -1 : 1;
-      u.facing = enemy.x >= u.x ? 1 : -1;
+      if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.22);
       u.vx = awayDir * speed * 0.85;
       u.x += u.vx * dt;
       return;
@@ -293,7 +295,7 @@ function updateHealthyPonyAI(
       return;
     }
 
-    u.facing = enemy.x >= u.x ? 1 : -1;
+    if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.2);
     if (dist <= spec.attackRange) {
       u.state = 'fighting';
       u.vx = 0;
@@ -330,7 +332,7 @@ function updateHealthyPonyAI(
       if (v.corrupted && Math.abs(v.x - u.x) <= 130) {
         u.state = 'purging';
         u.vx = 0;
-        u.facing = v.x >= u.x ? 1 : -1;
+        if (Math.abs(v.x - u.x) > 4) setUnitFacingSmooth(u, v.x >= u.x ? 1 : -1, 0.25);
         v.corruptProgress = Math.max(0, v.corruptProgress - 18 * dt);
         addMyceliumAt(state, v.x, -0.07 * dt, 55);
         if (rng.chance(0.25)) {
@@ -357,13 +359,14 @@ function updateHealthyPonyAI(
     }
   }
 
-  // Proactively clear aggressive Desert Scorpions near veins (grants +15 Amber bounty!)
-  if (!spec.canMine && u.kind !== 'medic') {
+  // Only defend against Amber Scorpions if they are attacking nearby or directly blocking our path (don't chase peaceful wildlife!)
+  if (!spec.canMine && u.kind !== 'medic' && !spec.isFlying) {
     for (const f of state.fauna) {
       if (f.hp <= 0 || f.kind !== 'amber_scorpion') continue;
       const d = Math.abs(f.x - u.x);
-      if (d <= Math.max(spec.attackRange, 110)) {
-        u.facing = f.x >= u.x ? 1 : -1;
+      const triggerRange = f.state === 'attacking' ? Math.min(spec.attackRange + 10, 95) : 44;
+      if (d <= triggerRange) {
+        if (d > 4) setUnitFacingSmooth(u, f.x >= u.x ? 1 : -1, 0.25);
         if (d <= spec.attackRange + 12) {
           u.state = 'fighting';
           u.vx = 0;
@@ -441,7 +444,7 @@ function runMedicSupportAI(
 
   if (urgentPatient) {
     const dist = Math.abs(urgentPatient.x - u.x);
-    u.facing = urgentPatient.x >= u.x ? 1 : -1;
+    if (dist > 4) setUnitFacingSmooth(u, urgentPatient.x >= u.x ? 1 : -1, 0.25);
     if (dist <= 96) {
       u.vx = 0;
       const purging = urgentPatient.viralLoad > 0;
@@ -539,16 +542,18 @@ function runSapperEconomyAI(
   dt: number,
   rng: SeededRng,
 ): boolean {
-  // Flee immediately from close Infected OR aggressive Desert Scorpions!
+  // Flee with hysteresis (enter < 84px, keep fleeing until > 135px -> ZERO edge vibration!)
+  const fleeRange = u.state === 'kiting' ? 135 : 84;
   for (const e of state.units) {
-    if (e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - u.x) < 95) {
+    if (e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - u.x) < fleeRange) {
       u.state = 'kiting';
       moveUnitTowardX(u, HEALTHY_BASE_X, speed * 1.12, dt);
       return true;
     }
   }
+  const scorpFleeRange = u.state === 'kiting' ? 76 : 46;
   for (const f of state.fauna) {
-    if (f.hp > 0 && f.kind === 'amber_scorpion' && f.state === 'attacking' && Math.abs(f.x - u.x) < 76) {
+    if (f.hp > 0 && f.kind === 'amber_scorpion' && f.state === 'attacking' && Math.abs(f.x - u.x) < scorpFleeRange) {
       u.state = 'kiting';
       moveUnitTowardX(u, HEALTHY_BASE_X, speed * 1.1, dt);
       return true;
@@ -738,14 +743,15 @@ function updateInfectedPonyAI(
     }
   }
 
-  // HUNT DESERT FAUNA FOR BIOMASS
+  // OPPORTUNISTIC BITE ON CLOSE DESERT FAUNA (never detour/chase tiny critters across the desert!)
   if (!target.unit && u.x > 1140 && u.x < 2480) {
     for (const f of state.fauna) {
       if (f.hp <= 0) continue;
-      if (!spec.canHitAir && f.altitude > 22) continue;
+      if (Math.abs(f.altitude - u.altitude) > 26) continue;
       const d = Math.abs(f.x - u.x);
-      if (d < 130) {
-        u.facing = f.x >= u.x ? 1 : -1;
+      const opportunismRange = spec.isFlying && f.kind === 'carrion_vulture' ? 64 : 38;
+      if (d < opportunismRange) {
+        if (d > 4) setUnitFacingSmooth(u, f.x >= u.x ? 1 : -1, 0.25);
         if (d <= spec.attackRange + 8) {
           u.state = 'fighting';
           u.vx = 0;
@@ -779,7 +785,7 @@ function updateInfectedPonyAI(
       if (bestD <= spec.attackRange + 10) {
         u.state = 'frenzy';
         u.vx = 0;
-        u.facing = preyCiv.x >= u.x ? 1 : -1;
+        if (bestD > 4) setUnitFacingSmooth(u, preyCiv.x >= u.x ? 1 : -1, 0.22);
         if (u.attackTimer <= 0) {
           u.attackTimer = spec.attackCooldown;
           damageCivilian(state, preyCiv, spec.attackDamage, spec.viralInflict * 1.4, rng);
@@ -798,7 +804,7 @@ function updateInfectedPonyAI(
   if (u.kind === 'howler' && target.unit && Math.abs(target.unit.x - u.x) <= spec.attackRange) {
     u.state = 'fighting';
     u.vx = 0;
-    u.facing = target.unit.x >= u.x ? 1 : -1;
+    if (Math.abs(target.unit.x - u.x) > 4) setUnitFacingSmooth(u, target.unit.x >= u.x ? 1 : -1, 0.24);
     if (u.attackTimer <= 0) {
       u.attackTimer = spec.attackCooldown;
       emitSound(state, 'hysteria_shriek', u.x, 0.65);
@@ -835,7 +841,7 @@ function updateInfectedPonyAI(
       return;
     }
 
-    u.facing = enemy.x >= u.x ? 1 : -1;
+    if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.2);
     if (dist <= spec.attackRange) {
       u.state = u.frenzyTimer > 0 ? 'frenzy' : 'fighting';
       u.vx = 0;
@@ -953,9 +959,11 @@ function runSeeminglyHarmlessNestAI(
       }
     }
   } else if (u.state === 'clowning') {
-    u.vx = Math.sin(u.animTime * 5.2 + u.animPhase) * 16;
+    u.vx = Math.sin(u.animTime * 2.6 + u.animPhase) * 14;
     u.x += u.vx * dt;
-    u.facing = Math.sin(u.animTime * 3.1 + u.animPhase) > 0 ? 1 : -1;
+    if (Math.abs(u.vx) > 4) {
+      setUnitFacingSmooth(u, u.vx > 0 ? 1 : -1, 0.55);
+    }
     if (rng.chance(0.012)) {
       emitSound(state, 'clown_giggle', u.x, 0.42);
       u.speechGlyph = rng.pick(['je...', '??', ':)']);
@@ -1037,7 +1045,7 @@ function runSporeWeaverCorruptAI(
   } else {
     u.state = 'corrupting_vein';
     u.vx = 0;
-    u.facing = bestVein.x >= u.x ? 1 : -1;
+    if (bestD > 4) setUnitFacingSmooth(u, bestVein.x >= u.x ? 1 : -1, 0.3);
     bestVein.corruptProgress = Math.min(100, bestVein.corruptProgress + 15 * dt);
     addMyceliumAt(state, bestVein.x, 0.08 * dt, 55);
     if (rng.chance(0.18)) {
@@ -1077,22 +1085,27 @@ function runAerialDiveAttack(
 ): void {
   const spec = UNIT_SPECS[u.kind];
   const dist = Math.abs(enemy.x - u.x);
-  u.facing = enemy.x >= u.x ? 1 : -1;
 
   if (u.diveState === 'recovering') {
     u.state = 'moving';
     u.altitude = Math.min(AIR_CRUISE_ALT, u.altitude + 72 * dt);
-    moveUnitTowardX(u, enemy.x - u.facing * 45, speed * 0.78, dt);
+    // Pull cleanly back toward friendly air side instead of flipping facing against enemy.x every frame!
+    const pullBackDir: 1 | -1 = u.faction === 'healthy' ? -1 : 1;
+    moveUnitTowardX(u, enemy.x + pullBackDir * 58, speed * 0.82, dt);
     if (u.altitude >= AIR_CRUISE_ALT - 6) {
       u.diveState = 'cruising';
     }
     return;
   }
 
+  if (dist > 6) {
+    setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.25);
+  }
+
   if (dist < 115 && u.attackTimer <= 0.35) {
     u.diveState = 'diving';
     u.state = 'diving';
-    if (dist > 6) {
+    if (dist > 8) {
       moveUnitTowardX(u, enemy.x, speed * 1.25, dt);
     } else {
       u.vx = 0;
@@ -1446,11 +1459,24 @@ function acquireBestEnemyTarget(
   return { unit: null, tower: null, base: false };
 }
 
+function setUnitFacingSmooth(u: CombatUnit, desired: 1 | -1, lockSec = 0.22): void {
+  if (desired !== u.facing && u.facingLockTimer <= 0) {
+    u.facing = desired;
+    u.facingLockTimer = lockSec;
+  }
+}
+
 function moveUnitTowardX(u: CombatUnit, targetX: number, speed: number, dt: number): void {
-  const dir: 1 | -1 = targetX >= u.x ? 1 : -1;
-  u.facing = dir;
+  const dx = targetX - u.x;
+  if (Math.abs(dx) <= 3.5) {
+    u.vx = 0;
+    return;
+  }
+  const dir: 1 | -1 = dx > 0 ? 1 : -1;
+  setUnitFacingSmooth(u, dir, 0.22);
+  const step = Math.min(Math.abs(dx), speed * dt);
   u.vx = dir * speed;
-  u.x += u.vx * dt;
+  u.x += dir * step;
 }
 
 function maintainFlyingAltitude(u: CombatUnit, dt: number, diving: boolean): void {

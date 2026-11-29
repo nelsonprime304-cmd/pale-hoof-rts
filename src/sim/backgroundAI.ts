@@ -47,6 +47,7 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
     if (civ.state === 'dead') continue;
     aliveCount += 1;
     civ.animTime += dt;
+    if (civ.facingLockTimer > 0) civ.facingLockTimer = Math.max(0, civ.facingLockTimer - dt);
     if (civ.speechTimer > 0) {
       civ.speechTimer -= dt;
       if (civ.speechTimer <= 0) civ.speechGlyph = null;
@@ -89,6 +90,7 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
           civ.sheltered = false;
           civ.x = BUNKER_X + 12;
           civ.facing = 1;
+          civ.facingLockTimer = 0.4;
           civ.targetX = rng.range(280, 740);
           civ.stateTimer = 2.5;
           const idx = state.bunker.shelteredIds.indexOf(civ.id);
@@ -171,15 +173,15 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
           assignCalmCivilianRoutine(civ, rng);
         }
       } else {
-        const dir = civ.targetX > civ.x ? 1 : -1;
-        civ.facing = dir;
+        const dir: 1 | -1 = civ.targetX > civ.x ? 1 : -1;
+        setEntityFacingSmooth(civ, dir, 0.25);
         civ.x += dir * (civ.carryingCrate ? 22 : 29) * dt;
       }
     } else if (civ.state === 'eating') {
       activeWorkers += 0.35;
       if (Math.abs(civ.targetX - civ.x) > 8) {
-        const dir = civ.targetX > civ.x ? 1 : -1;
-        civ.facing = dir;
+        const dir: 1 | -1 = civ.targetX > civ.x ? 1 : -1;
+        setEntityFacingSmooth(civ, dir, 0.25);
         civ.x += dir * 24 * dt;
       } else {
         if (rng.chance(0.015)) {
@@ -197,20 +199,21 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
         : null;
       if (partner) {
         const desiredX = partner.x + (civ.id < partner.id ? -18 : 18);
-        if (Math.abs(civ.x - desiredX) > 6) {
-          const dir = desiredX > civ.x ? 1 : -1;
-          civ.facing = dir;
+        if (Math.abs(civ.x - desiredX) > 9) {
+          const dir: 1 | -1 = desiredX > civ.x ? 1 : -1;
+          setEntityFacingSmooth(civ, dir, 0.35);
           civ.x += dir * 22 * dt;
         } else {
-          civ.facing = partner.x >= civ.x ? 1 : -1;
+          const facePartner: 1 | -1 = partner.x >= civ.x ? 1 : -1;
+          setEntityFacingSmooth(civ, facePartner, 0.4);
           if (rng.chance(0.018) && !civ.speechGlyph) {
             civ.speechGlyph = rng.pick(['...', '?', '☕', '...']);
             civ.speechTimer = 1.4;
           }
         }
       } else if (Math.abs(civ.targetX - civ.x) > 8) {
-        const dir = civ.targetX > civ.x ? 1 : -1;
-        civ.facing = dir;
+        const dir: 1 | -1 = civ.targetX > civ.x ? 1 : -1;
+        setEntityFacingSmooth(civ, dir, 0.25);
         civ.x += dir * 22 * dt;
       }
       if (civ.stateTimer <= 0) {
@@ -219,11 +222,11 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
     } else if (civ.state === 'patrol_worry') {
       activeWorkers += 0.25;
       if (Math.abs(civ.targetX - civ.x) > 8) {
-        const dir = civ.targetX > civ.x ? 1 : -1;
-        civ.facing = dir;
+        const dir: 1 | -1 = civ.targetX > civ.x ? 1 : -1;
+        setEntityFacingSmooth(civ, dir, 0.25);
         civ.x += dir * 21 * dt;
       } else {
-        civ.facing = 1; // Looking nervously east toward the Desert
+        setEntityFacingSmooth(civ, 1, 0.4); // Looking nervously east toward the Desert
         if (rng.chance(0.02) && !civ.speechGlyph) {
           civ.speechGlyph = '?';
           civ.speechTimer = 1.1;
@@ -246,6 +249,17 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
   const baseSuppliesRate = (6.2 + activeWorkers * 0.35) * phaseBonus;
   state.healthyEco.primaryRate = Number(baseSuppliesRate.toFixed(1));
   state.healthyEco.primary += baseSuppliesRate * dt;
+}
+
+function setEntityFacingSmooth(
+  entity: { facing: 1 | -1; facingLockTimer: number },
+  desired: 1 | -1,
+  lockSec: number,
+): void {
+  if (desired !== entity.facing && entity.facingLockTimer <= 0) {
+    entity.facing = desired;
+    entity.facingLockTimer = lockSec;
+  }
 }
 
 function assignCalmCivilianRoutine(
@@ -278,16 +292,23 @@ function assignCalmCivilianRoutine(
 }
 
 /**
- * Updates living Neutral Desert Fauna:
- * - Ash Beetles: small desert critters foraging dunes & scurrying away from combat.
- * - Amber Scorpions: territorial burrow guardians near veins that sting close intruders.
- * - Carrion Vultures: circling overhead in the desert sky, swooping down to scavenge corpses!
+ * Updates living Neutral Desert Fauna with realistic, independent wildlife behaviors:
+ * - Ash Beetles: peaceful independent dune foragers with natural stop-and-dig pauses;
+ *   only dart away in one committed direction if a ground pony nearly steps on them (<34px).
+ * - Amber Scorpions: solitary burrow dwellers basking motionless near rocks/veins, taking
+ *   short deliberate prowls within home turf; NEVER chase ponies across the desert — they only
+ *   sting defensively if a ground pony enters immediate personal space (<34px near burrow).
+ * - Carrion Vultures: majestically glide wide thermals high in the sky (ignoring ground ponies
+ *   far below), cautiously spiral down to land & peck unburned corpses when safe, and launch
+ *   a committed takeoff climb if approached on the ground.
  */
 export function updateFauna(state: WorldState, dt: number, rng: SeededRng): void {
   // Periodic slow desert wildlife respawn if ecosystem gets depleted
   if (state.fauna.length < 7 && rng.chance(dt * 0.04)) {
     const kind = rng.pick(['ash_beetle', 'carrion_vulture', 'amber_scorpion'] as const);
     const x = rng.range(BIOME_REFUGIO_END + 90, BIOME_DESIERTO_END - 90);
+    const z = rng.range(0.18, 0.82);
+    const dir: 1 | -1 = rng.chance(0.5) ? 1 : -1;
     state.fauna.push({
       id: state.nextEntityId++,
       kind,
@@ -298,18 +319,22 @@ export function updateFauna(state: WorldState, dt: number, rng: SeededRng): void
             ? 'Buitre Carroñero'
             : 'Escarabajo de Ceniza',
       x,
-      z: rng.range(0.18, 0.82),
-      altitude: kind === 'carrion_vulture' ? 74 : 0,
+      z,
+      altitude: kind === 'carrion_vulture' ? rng.range(68, 92) : 0,
       vx: 0,
-      facing: 1,
+      facing: dir,
       hp: kind === 'amber_scorpion' ? 80 : kind === 'carrion_vulture' ? 48 : 30,
       maxHp: kind === 'amber_scorpion' ? 80 : kind === 'carrion_vulture' ? 48 : 30,
       state: kind === 'carrion_vulture' ? 'circling' : kind === 'amber_scorpion' ? 'guarding' : 'foraging',
       homeX: x,
-      targetX: x,
-      stateTimer: 3,
+      targetX: kind === 'carrion_vulture' ? Math.max(1220, Math.min(2380, x + dir * 300)) : x,
+      targetZ: z,
+      stateTimer: rng.range(2.5, 5.5),
+      pauseTimer: kind === 'carrion_vulture' ? 0 : rng.range(1.2, 3.2),
+      fleeTimer: 0,
+      facingLockTimer: 0,
       attackTimer: 0,
-      animTime: 0,
+      animTime: rng.range(0, 6),
       biomassValue: kind === 'amber_scorpion' ? 36 : kind === 'carrion_vulture' ? 24 : 15,
       hitFlash: 0,
     });
@@ -325,122 +350,258 @@ export function updateFauna(state: WorldState, dt: number, rng: SeededRng): void
     f.animTime += dt;
     if (f.hitFlash > 0) f.hitFlash = Math.max(0, f.hitFlash - dt);
     if (f.attackTimer > 0) f.attackTimer = Math.max(0, f.attackTimer - dt);
+    if (f.facingLockTimer > 0) f.facingLockTimer = Math.max(0, f.facingLockTimer - dt);
+    if (f.pauseTimer > 0) f.pauseTimer = Math.max(0, f.pauseTimer - dt);
+    if (f.fleeTimer > 0) f.fleeTimer = Math.max(0, f.fleeTimer - dt);
     f.stateTimer -= dt;
 
-    // Find closest combat pony
-    let nearestUnit = null;
-    let nearestDist = Infinity;
+    // Separate closest ground unit vs closest altitude-matched unit so birds ignore ground ponies!
+    let nearestGround = null;
+    let nearestGroundDist = Infinity;
+    let nearestSameAlt = null;
+    let nearestSameAltDist = Infinity;
+
     for (const u of state.units) {
       if (u.hp <= 0) continue;
       const d = Math.abs(u.x - f.x);
-      if (d < nearestDist) {
-        nearestDist = d;
-        nearestUnit = u;
+      if (u.altitude < 16 && d < nearestGroundDist) {
+        nearestGroundDist = d;
+        nearestGround = u;
+      }
+      if (Math.abs(u.altitude - f.altitude) < 28 && d < nearestSameAltDist) {
+        nearestSameAltDist = d;
+        nearestSameAlt = u;
       }
     }
 
     if (f.kind === 'ash_beetle') {
-      // Skittish small critter: flees combat, otherwise scurries across dunes
-      if (nearestUnit && nearestDist < 95) {
+      // Independent dune critter: scurry -> pause/forage -> scurry; only brief committed dart if nearly stepped on!
+      if (f.fleeTimer > 0) {
         f.state = 'fleeing';
-        const away = f.x >= nearestUnit.x ? 1 : -1;
-        f.facing = away;
-        f.x = Math.max(BIOME_REFUGIO_END + 40, Math.min(BIOME_DESIERTO_END - 40, f.x + away * 52 * dt));
+        const nextX = f.x + f.facing * 44 * dt;
+        if (nextX <= BIOME_REFUGIO_END + 42 || nextX >= BIOME_DESIERTO_END - 42) {
+          // Reached desert edge: hunker down calmly instead of spinning against the border!
+          f.vx = 0;
+          f.fleeTimer = 0;
+          f.pauseTimer = 1.6;
+        } else {
+          f.vx = f.facing * 44;
+          f.x = nextX;
+        }
+      } else if (nearestGround && nearestGroundDist < 34) {
+        // Nearly stepped on -> pick ONE committed escape direction and dart away for 1.5s!
+        let escapeDir: 1 | -1 = f.x >= nearestGround.x ? 1 : -1;
+        if (f.x < BIOME_REFUGIO_END + 90) escapeDir = 1;
+        else if (f.x > BIOME_DESIERTO_END - 90) escapeDir = -1;
+        f.facing = escapeDir;
+        f.facingLockTimer = 0.6;
+        f.fleeTimer = 1.5;
+        f.pauseTimer = 0;
+        f.state = 'fleeing';
+        f.vx = escapeDir * 44;
       } else {
         f.state = 'foraging';
-        if (f.stateTimer <= 0 || Math.abs(f.targetX - f.x) < 6) {
-          f.targetX = Math.max(
-            BIOME_REFUGIO_END + 50,
-            Math.min(BIOME_DESIERTO_END - 50, f.homeX + rng.range(-120, 120)),
-          );
-          f.stateTimer = rng.range(2.2, 5.5);
+        if (f.pauseTimer > 0) {
+          // Sitting peacefully nibbling ash & twitching antennae
+          f.vx = 0;
         } else {
-          const dir = f.targetX > f.x ? 1 : -1;
-          f.facing = dir;
-          f.x += dir * 20 * dt;
+          const dx = f.targetX - f.x;
+          const dz = f.targetZ - f.z;
+          if (Math.abs(dx) < 6 || f.stateTimer <= 0) {
+            // Arrived: pause naturally, then pick a fresh independent spot around dunes
+            f.vx = 0;
+            f.pauseTimer = rng.range(1.8, 4.4);
+            f.targetX = Math.max(
+              BIOME_REFUGIO_END + 55,
+              Math.min(BIOME_DESIERTO_END - 55, f.homeX + rng.range(-150, 150)),
+            );
+            f.targetZ = rng.range(0.18, 0.84);
+            f.stateTimer = rng.range(3.5, 7.5);
+          } else {
+            const dir: 1 | -1 = dx > 0 ? 1 : -1;
+            setEntityFacingSmooth(f, dir, 0.38);
+            f.vx = f.facing * 17;
+            f.x += f.vx * dt;
+            if (Math.abs(dz) > 0.02) {
+              f.z += Math.sign(dz) * Math.min(Math.abs(dz), 0.09 * dt);
+            }
+          }
         }
       }
     } else if (f.kind === 'amber_scorpion') {
-      // Territorial burrow defender near veins
-      if (nearestUnit && nearestDist < 72 && nearestUnit.altitude < 24) {
-        f.state = 'attacking';
-        const dir = nearestUnit.x >= f.x ? 1 : -1;
-        f.facing = dir;
-        if (nearestDist > 20) {
-          f.x += dir * 36 * dt;
-        } else if (f.attackTimer <= 0) {
-          f.attackTimer = 1.25;
-          damageUnit(state, nearestUnit, 11, 3, 0, 'neutral', rng);
-        }
-      } else {
-        f.state = 'guarding';
-        const dxHome = f.homeX - f.x;
-        if (Math.abs(dxHome) > 28) {
-          f.facing = dxHome > 0 ? 1 : -1;
-          f.x += f.facing * 24 * dt;
-        } else if (f.stateTimer <= 0) {
-          f.targetX = f.homeX + rng.range(-48, 48);
-          f.stateTimer = rng.range(2.5, 5.0);
-        } else if (Math.abs(f.targetX - f.x) > 5) {
-          f.facing = f.targetX > f.x ? 1 : -1;
-          f.x += f.facing * 16 * dt;
-        }
-      }
-    } else if (f.kind === 'carrion_vulture') {
-      // Circles high in the desert sky; descends to scavenge unburned corpses when clear!
-      let targetCorpse = null;
-      let corpseDist = 280;
-      for (const c of state.corpses) {
-        if (c.incinerated || c.biomassRemaining <= 0) continue;
-        const d = Math.abs(c.x - f.x);
-        if (d < corpseDist) {
-          corpseDist = d;
-          targetCorpse = c;
-        }
-      }
+      // Solitary burrow guardian: basks motionless, prowls slowly in its own tiny turf, NEVER chases ponies!
+      const intrudingNearBurrow =
+        nearestGround &&
+        nearestGroundDist < 34 &&
+        Math.abs(nearestGround.x - f.homeX) <= 68;
+      const provokedClose = nearestGround && f.hitFlash > 0 && nearestGroundDist < 42;
 
-      if (nearestUnit && nearestDist < 78) {
-        f.state = 'fleeing';
-        f.altitude = Math.min(92, f.altitude + 42 * dt);
-        const away = f.x >= nearestUnit.x ? 1 : -1;
-        f.facing = away;
-        f.x = Math.max(BIOME_REFUGIO_END - 80, Math.min(BIOME_DESIERTO_END + 80, f.x + away * 64 * dt));
-      } else if (targetCorpse) {
-        f.state = 'scavenging';
-        const dx = targetCorpse.x - f.x;
-        if (Math.abs(dx) > 10) {
-          f.facing = dx > 0 ? 1 : -1;
-          f.x += f.facing * 46 * dt;
-          f.altitude = Math.max(12, f.altitude - 26 * dt);
+      if (intrudingNearBurrow || provokedClose) {
+        // Defensive stand-your-ground sting — does NOT chase ponies across the desert!
+        f.state = 'attacking';
+        const dx = nearestGround!.x - f.x;
+        if (Math.abs(dx) > 5) {
+          setEntityFacingSmooth(f, dx > 0 ? 1 : -1, 0.35);
+        }
+        if (nearestGroundDist > 21 && Math.abs(f.x - f.homeX) < 58) {
+          f.vx = f.facing * 24;
+          f.x += f.vx * dt;
         } else {
-          f.altitude = Math.max(2, f.altitude - 34 * dt);
-          targetCorpse.biomassRemaining = Math.max(0, targetCorpse.biomassRemaining - dt * 4);
-          if (rng.chance(0.1)) {
-            spawnParticle(state, {
-              x: targetCorpse.x + rng.range(-3, 3),
-              y: 3,
-              z: targetCorpse.z,
-              vx: rng.range(-14, 14),
-              vy: rng.range(10, 26),
-              size: 2,
-              color: PAL.bloodMid,
-              life: 0.35,
-              maxLife: 0.35,
-              gravity: 160,
-              kind: 'blood',
-            });
+          f.vx = 0;
+          if (nearestGroundDist <= 26 && f.attackTimer <= 0) {
+            f.attackTimer = 1.35;
+            damageUnit(state, nearestGround!, 10, 3, 0, 'neutral', rng);
           }
         }
       } else {
-        f.state = 'circling';
-        const desiredAlt = 68 + Math.sin(f.animTime * 1.4 + f.id) * 14;
-        f.altitude += (desiredAlt - f.altitude) * Math.min(1, dt * 2.5);
-        if (Math.abs(f.targetX - f.x) < 18 || f.stateTimer <= 0) {
-          f.targetX = rng.range(BIOME_REFUGIO_END + 60, BIOME_DESIERTO_END - 60);
-          f.stateTimer = rng.range(4, 9);
+        f.state = 'guarding';
+        if (f.pauseTimer > 0) {
+          // Motionless scorpion basking in desert sun
+          f.vx = 0;
+        } else {
+          const dxHome = f.homeX - f.x;
+          if (Math.abs(dxHome) > 60) {
+            // Walk unhurriedly back to home burrow turf
+            const dir: 1 | -1 = dxHome > 0 ? 1 : -1;
+            setEntityFacingSmooth(f, dir, 0.4);
+            f.vx = f.facing * 18;
+            f.x += f.vx * dt;
+          } else {
+            const dx = f.targetX - f.x;
+            const dz = f.targetZ - f.z;
+            if (Math.abs(dx) < 6 || f.stateTimer <= 0) {
+              // Long realistic motionless ambush/basking pause
+              f.vx = 0;
+              f.pauseTimer = rng.range(2.8, 6.2);
+              f.targetX = Math.max(
+                BIOME_REFUGIO_END + 65,
+                Math.min(BIOME_DESIERTO_END - 65, f.homeX + rng.range(-52, 52)),
+              );
+              f.targetZ = rng.range(0.2, 0.82);
+              f.stateTimer = rng.range(3.0, 6.5);
+            } else {
+              const dir: 1 | -1 = dx > 0 ? 1 : -1;
+              setEntityFacingSmooth(f, dir, 0.42);
+              f.vx = f.facing * 14;
+              f.x += f.vx * dt;
+              if (Math.abs(dz) > 0.02) {
+                f.z += Math.sign(dz) * Math.min(Math.abs(dz), 0.06 * dt);
+              }
+            }
+          }
         }
-        f.facing = f.targetX >= f.x ? 1 : -1;
-        f.x += f.facing * 38 * dt;
+      }
+    } else if (f.kind === 'carrion_vulture') {
+      // Majestic soaring scavenger: wide high thermals (ignores ground ponies far below!),
+      // lands gently on quiet unburned corpses to peck, and takes off smoothly if disturbed!
+      const disturbedOnGround = f.altitude < 38 && nearestGround && nearestGroundDist < 85;
+      const disturbedInAir = nearestSameAlt && nearestSameAltDist < 55;
+
+      if (f.fleeTimer > 0) {
+        // Committed takeoff climb back to safe cruising thermals (never flips mid-escape!)
+        f.state = 'fleeing';
+        f.altitude = Math.min(92, f.altitude + 38 * dt);
+        const nextX = f.x + f.facing * 56 * dt;
+        if (nextX <= BIOME_REFUGIO_END + 30) {
+          f.facing = 1;
+          f.facingLockTimer = 0.8;
+        } else if (nextX >= BIOME_DESIERTO_END - 30) {
+          f.facing = -1;
+          f.facingLockTimer = 0.8;
+        } else {
+          f.x = nextX;
+        }
+        f.vx = f.facing * 56;
+        if (f.altitude >= 76 && f.fleeTimer < 1.2) {
+          f.fleeTimer = 0;
+          f.targetX = Math.max(
+            BIOME_REFUGIO_END + 90,
+            Math.min(BIOME_DESIERTO_END - 90, f.x + f.facing * rng.range(240, 420)),
+          );
+          f.stateTimer = rng.range(5, 10);
+        }
+      } else if (disturbedOnGround || disturbedInAir) {
+        const threat = disturbedOnGround ? nearestGround! : nearestSameAlt!;
+        let escapeDir: 1 | -1 = f.x >= threat.x ? 1 : -1;
+        if (f.x < BIOME_REFUGIO_END + 120) escapeDir = 1;
+        else if (f.x > BIOME_DESIERTO_END - 120) escapeDir = -1;
+        f.facing = escapeDir;
+        f.facingLockTimer = 0.85;
+        f.fleeTimer = 2.4;
+        f.state = 'fleeing';
+        f.vx = escapeDir * 56;
+      } else {
+        // Look for a QUIET unburned corpse (no ponies standing right next to it!)
+        let quietCorpse = null;
+        let corpseDist = 260;
+        for (const c of state.corpses) {
+          if (c.incinerated || c.biomassRemaining <= 0) continue;
+          if (c.x < BIOME_REFUGIO_END - 40 || c.x > BIOME_DESIERTO_END + 40) continue;
+          const d = Math.abs(c.x - f.x);
+          if (d >= corpseDist) continue;
+          const ponyNearCorpse = state.units.some(
+            (u) => u.hp > 0 && u.altitude < 20 && Math.abs(u.x - c.x) < 110,
+          );
+          if (!ponyNearCorpse) {
+            corpseDist = d;
+            quietCorpse = c;
+          }
+        }
+
+        if (quietCorpse) {
+          f.state = 'scavenging';
+          const dx = quietCorpse.x - f.x;
+          if (Math.abs(dx) > 12) {
+            const dir: 1 | -1 = dx > 0 ? 1 : -1;
+            setEntityFacingSmooth(f, dir, 0.45);
+            f.vx = f.facing * 42;
+            f.x += f.vx * dt;
+            f.altitude = Math.max(10, f.altitude - 24 * dt);
+            f.z += (quietCorpse.z - f.z) * Math.min(1, dt * 1.8);
+          } else {
+            f.vx = 0;
+            f.altitude = Math.max(0, f.altitude - 30 * dt);
+            if (f.altitude <= 2) {
+              // Grounded & pecking rhythmically at the corpse
+              quietCorpse.biomassRemaining = Math.max(0, quietCorpse.biomassRemaining - dt * 3.5);
+              if (rng.chance(0.08)) {
+                spawnParticle(state, {
+                  x: quietCorpse.x + rng.range(-3, 3),
+                  y: 3,
+                  z: quietCorpse.z,
+                  vx: rng.range(-12, 12),
+                  vy: rng.range(10, 24),
+                  size: 2,
+                  color: PAL.bloodMid,
+                  life: 0.35,
+                  maxLife: 0.35,
+                  gravity: 160,
+                  kind: 'blood',
+                });
+              }
+            }
+          }
+        } else {
+          // Wide, lazy thermal soaring high across the Neutral Desert sky
+          f.state = 'circling';
+          const desiredAlt = 74 + Math.sin(f.animTime * 0.85 + f.id * 1.7) * 14;
+          f.altitude += (desiredAlt - f.altitude) * Math.min(1, dt * 1.8);
+          const dx = f.targetX - f.x;
+          if (Math.abs(dx) < 26 || f.stateTimer <= 0) {
+            // Bank smoothly in wide opposing sweeps across the desert sky
+            const nextDir: 1 | -1 = f.x > 1800 ? -1 : 1;
+            const span = rng.range(280, 520);
+            f.targetX = Math.max(
+              BIOME_REFUGIO_END + 70,
+              Math.min(BIOME_DESIERTO_END - 70, f.x + nextDir * span),
+            );
+            f.stateTimer = rng.range(7, 13);
+          }
+          const dir: 1 | -1 = f.targetX >= f.x ? 1 : -1;
+          setEntityFacingSmooth(f, dir, 0.7);
+          f.vx = f.facing * 32;
+          f.x += f.vx * dt;
+        }
       }
     }
   }
