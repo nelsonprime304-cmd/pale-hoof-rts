@@ -88,6 +88,17 @@ export const PAL = {
   infCoatGrayDark: '#42403c',
   infCoatSick: '#6b6d58',
   infCoatSickDark: '#444738',
+
+  // Canterlot Remnants — weathered marble, funeral gold & royal burgundy (ZERO neon)
+  marbleDark: '#48433e',
+  marbleMid: '#857d72',
+  marbleLight: '#cfc6b4',
+  goldDeep: '#5c3c14',
+  goldMid: '#9c6d27',
+  goldBright: '#d6a44e',
+  goldPale: '#edd59c',
+  royalCrimson: '#5c1720',
+  royalCrimsonLight: '#8a2531',
 } as const;
 
 export interface Rgb {

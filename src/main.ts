@@ -1,8 +1,15 @@
 import { GothicAudioEngine } from './audio/gothicAudio';
-import { VIEW_H, VIEW_W, WORLD_WIDTH } from './core/constants';
+import { MOUNTAIN_BASE_X, VIEW_H, VIEW_W } from './core/constants';
 import { SeededRng } from './core/rng';
 import { createInitialWorldState } from './core/state';
-import type { CameraState, DifficultyId, GameMode, ScenarioId, WorldState } from './core/types';
+import type {
+  CameraState,
+  DifficultyId,
+  GameMode,
+  MapPreset,
+  ScenarioId,
+  WorldState,
+} from './core/types';
 import { InputController } from './input/inputController';
 import { GameRenderer } from './render/renderer';
 import { stepSimulation } from './sim/simulation';
@@ -16,10 +23,11 @@ let state: WorldState = createInitialWorldState({
   mode: 'spectator',
   scenario: 'first_outbreak',
   difficulty: 'cuarentena',
+  mapPreset: 'canterlot_3way',
 });
 let rng = new SeededRng(state.seed);
 const camera: CameraState = {
-  x: 120,
+  x: 1620,
   zoom: 1,
   shake: 0,
   shakeX: 0,
@@ -79,6 +87,7 @@ function startNewMatch(opts: {
   mode: GameMode;
   scenario: ScenarioId;
   difficulty: DifficultyId;
+  mapPreset?: MapPreset;
 }): void {
   audio.unlock();
   state = createInitialWorldState(opts);
@@ -94,9 +103,11 @@ function startNewMatch(opts: {
   if (opts.mode === 'healthy') {
     camera.x = 60;
   } else if (opts.mode === 'infected') {
-    camera.x = WORLD_WIDTH - VIEW_W - 40;
+    camera.x = state.worldWidth - VIEW_W - 40;
+  } else if (opts.mode === 'canterlot') {
+    camera.x = Math.max(0, MOUNTAIN_BASE_X - VIEW_W * 0.68);
   } else {
-    camera.x = 1480;
+    camera.x = state.canterlotBase ? Math.max(0, MOUNTAIN_BASE_X - VIEW_W * 0.58) : 1480;
   }
 }
 
@@ -115,10 +126,11 @@ const hud = new HudController({
       mode: 'spectator',
       scenario: 'first_outbreak',
       difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
     });
     rng = new SeededRng(state.seed);
     camera.zoom = 1;
-    camera.x = 80;
+    camera.x = 1620;
   },
   onToggleZoom: () => input.toggleZoom(),
   onToggleMute: () => audio.setMuted(!audio.isMuted()),
@@ -165,10 +177,10 @@ function frame(now: number): void {
   if (inGame) {
     input.updateCamera(rawDt);
   } else {
-    // Gentle atmospheric tour across all 3 living biomes behind the Gothic Title Screen!
+    // Gentle atmospheric tour across all living biomes (including El Peñón de Canterlot!) behind the Title Screen
     camera.x += titlePanDir * 38 * rawDt;
-    if (camera.x >= WORLD_WIDTH - VIEW_W - 20) {
-      camera.x = WORLD_WIDTH - VIEW_W - 20;
+    if (camera.x >= state.worldWidth - VIEW_W - 20) {
+      camera.x = state.worldWidth - VIEW_W - 20;
       titlePanDir = -1;
     } else if (camera.x <= 20) {
       camera.x = 20;

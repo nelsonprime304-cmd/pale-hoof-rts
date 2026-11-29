@@ -1,20 +1,22 @@
 import {
   BG_LIFE_Y,
-  BIOME_DESIERTO_END,
-  BIOME_REFUGIO_END,
   BUNKER_X,
   GROUND_BASE_Y,
   HEALTHY_BASE_X,
-  INFECTED_BASE_X,
+  MOUNTAIN_BASE_X,
+  MOUNTAIN_ELEVATION_PX,
+  MOUNTAIN_LEFT_X,
+  MOUNTAIN_RIGHT_X,
   MYCELIUM_SEG_WIDTH,
-  MYCELIUM_SEGMENTS,
+  RAMP_FOOT_X,
+  RAMP_TOP_X,
   ROAD_BOT_Y,
   ROAD_TOP_Y,
   SKY_HORIZON_Y,
   VIEW_H,
-  VIEW_W,
   zToScreenY,
 } from '../core/constants';
+import { getElevationOffsetY } from '../core/diplomacy';
 import { PAL, lerpHex } from '../core/palette';
 import type {
   BackgroundProp,
@@ -28,10 +30,8 @@ import { canConstructTower } from '../sim/commands';
 import { BAYER_4X4, pEllipse, pLine, px } from './pixelCanvas';
 
 /**
- * Renders the continuous 3-Biome Gothic Pixel-Art Panorama:
- * Refugio (Sanctuary) -> Desierto Neutral -> Zona Infectada (El Nido),
- * including parallax vistas, living village props, Bunker, Main Towers,
- * Mineral Veins, Mycelium creep carpet, Decals, and all 10 Tower designs.
+ * Renders the continuous 3-Biome (or 4-Biome Peñón de Canterlot) Gothic Pixel-Art Panorama:
+ * Refugio -> Desierto Neutral (+ Elevated Aguja de Canterlot) -> Zona Infectada (El Nido).
  */
 export function renderSkyAndParallax(
   ctx: CanvasRenderingContext2D,
@@ -40,11 +40,10 @@ export function renderSkyAndParallax(
   viewW: number,
 ): void {
   const centerWorldX = camX + viewW * 0.5;
-  const desertBlend = Math.max(0, Math.min(1, (centerWorldX - 960) / 420));
-  const nestBlend = Math.max(0, Math.min(1, (centerWorldX - 2240) / 420));
+  const desertBlend = Math.max(0, Math.min(1, (centerWorldX - (state.biomeRefugioEnd - 220)) / 420));
+  const nestBlend = Math.max(0, Math.min(1, (centerWorldX - (state.biomeDesiertoEnd - 220)) / 420));
   const dark = state.darkness;
 
-  // Compute non-neon gothic sky bands transitioning seamlessly across biomes & day/night!
   let topDay = lerpHex('#333840', '#543c2c', desertBlend);
   topDay = lerpHex(topDay, '#2e1d22', nestBlend);
   let midDay = lerpHex('#565558', '#8a6242', desertBlend);
@@ -54,9 +53,8 @@ export function renderSkyAndParallax(
 
   const topCol = lerpHex(topDay, '#0d090c', dark);
   const midCol = lerpHex(midDay, '#1d1115', dark);
-  const horCol = lerpHex(horDay, '#3a171c', dark); // Blood moon horizon glow (muted crimson, zero neon)
+  const horCol = lerpHex(horDay, '#3a171c', dark);
 
-  // Banded sky with crisp Bayer 4x4 pixel dithering transitions
   const band1 = 56;
   const band2 = 122;
   ctx.fillStyle = topCol;
@@ -68,11 +66,10 @@ export function renderSkyAndParallax(
   ctx.fillStyle = horCol;
   ctx.fillRect(0, band2 + 14, viewW, SKY_HORIZON_Y - (band2 + 14) + 12);
 
-  // Stars at dusk/night
   if (dark > 0.25) {
     ctx.fillStyle = dark > 0.65 ? PAL.bone : PAL.ashLight;
     for (let i = 0; i < 42; i++) {
-      const sx = (((i * 97 + 19) % viewW) - Math.floor(camX * 0.04) % viewW + viewW) % viewW;
+      const sx = (((i * 97 + 19) % viewW) - (Math.floor(camX * 0.04) % viewW) + viewW) % viewW;
       const sy = (i * 43 + 11) % (SKY_HORIZON_Y - 56);
       if ((i + Math.floor(state.time * 2)) % 9 !== 0) {
         ctx.fillRect(sx, sy, 1, 1);
@@ -80,39 +77,38 @@ export function renderSkyAndParallax(
     }
   }
 
-  // Pale Ash Sun OR Gothic Blood Moon arching across sky
   const celestialX = Math.round(((state.dayTime * 1.4) % 1) * (viewW + 80) - 40);
   const celestialArc = Math.sin(((state.dayTime * 2) % 1) * Math.PI);
   const celestialY = Math.round(115 - celestialArc * 78);
   if (state.isNight) {
-    // Gothic Blood Moon with subtle craters
     pEllipse(ctx, celestialX, celestialY, 16, 16, PAL.bloodDark);
     pEllipse(ctx, celestialX, celestialY, 13, 13, PAL.bloodMid);
     pEllipse(ctx, celestialX - 2, celestialY - 2, 9, 9, PAL.bloodFresh);
     px(ctx, celestialX + 4, celestialY + 3, PAL.bloodDark, 4, 3);
     px(ctx, celestialX - 6, celestialY + 4, PAL.bloodDark, 3, 2);
   } else {
-    // Veiled pale ash sun
     pEllipse(ctx, celestialX, celestialY, 13, 13, PAL.tallowMid);
     pEllipse(ctx, celestialX, celestialY, 9, 9, PAL.tallowPale);
   }
 
-  // Far clouds drifting slowly
-  const cloudCol = lerpHex(lerpHex('#6c645f', '#9c7858', desertBlend), '#2b191d', Math.max(dark * 0.85, nestBlend * 0.7));
+  const cloudCol = lerpHex(
+    lerpHex('#6c645f', '#9c7858', desertBlend),
+    '#2b191d',
+    Math.max(dark * 0.85, nestBlend * 0.7),
+  );
   for (let i = 0; i < 12; i++) {
-    const cx = Math.floor(((i * 118 + state.time * 4 - camX * 0.12) % (viewW + 140) + viewW + 140) % (viewW + 140) - 70);
-    const cy = 26 + (i * 23) % 68;
+    const cx = Math.floor(
+      (((i * 118 + state.time * 4 - camX * 0.12) % (viewW + 140)) + viewW + 140) % (viewW + 140) - 70,
+    );
+    const cy = 26 + ((i * 23) % 68);
     const cw = 32 + (i % 4) * 18;
     px(ctx, cx, cy, cloudCol, cw, 4);
     px(ctx, cx + 6, cy - 3, cloudCol, cw - 12, 3);
     px(ctx, cx + 10, cy + 4, cloudCol, cw - 20, 2);
   }
 
-  // FAR PARALLAX SILHOUETTES (0.22x scroll)
-  renderFarSilhouettes(ctx, camX, viewW, dark);
-
-  // MID PARALLAX STRUCTURES & MESAS (0.5x scroll)
-  renderMidParallax(ctx, camX, viewW, dark);
+  renderFarSilhouettes(ctx, state, camX, viewW, dark);
+  renderMidParallax(ctx, state, camX, viewW, dark);
 }
 
 function drawDitherStrip(
@@ -140,6 +136,7 @@ function drawDitherStrip(
 
 function renderFarSilhouettes(
   ctx: CanvasRenderingContext2D,
+  state: WorldState,
   camX: number,
   viewW: number,
   dark: number,
@@ -148,7 +145,6 @@ function renderFarSilhouettes(
   const desCol = lerpHex('#573c2a', '#1b1111', dark);
   const nidCol = lerpHex('#2a181c', '#10080a', dark);
 
-  // Distant ruined Canterlot citadel mountains (left side)
   const canterX = Math.round(130 - camX * 0.18);
   if (canterX > -220 && canterX < viewW + 220) {
     ctx.fillStyle = refCol;
@@ -156,17 +152,14 @@ function renderFarSilhouettes(
       const h = Math.max(0, 62 - Math.abs(x - 15) * 0.52 + Math.sin(x * 0.08) * 6);
       ctx.fillRect(canterX + x, SKY_HORIZON_Y - Math.round(h), 2, Math.round(h) + 18);
     }
-    // Broken gothic spires atop mountain
     px(ctx, canterX + 6, SKY_HORIZON_Y - 82, refCol, 6, 28);
     px(ctx, canterX + 18, SKY_HORIZON_Y - 94, refCol, 8, 38);
     px(ctx, canterX + 20, SKY_HORIZON_Y - 102, refCol, 4, 8);
     px(ctx, canterX + 30, SKY_HORIZON_Y - 74, refCol, 6, 22);
-    // Faint dying hearth speck in distant ruin
     px(ctx, canterX + 21, SKY_HORIZON_Y - 78, PAL.tallowMid, 1, 2);
   }
 
-  // Far rolling mesas across the Desert
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 11; i++) {
     const worldAnchor = 1050 + i * 210;
     const mx = Math.round(worldAnchor * 0.25 - camX * 0.22 + 120);
     if (mx < -120 || mx > viewW + 120) continue;
@@ -176,8 +169,7 @@ function renderFarSilhouettes(
     px(ctx, mx - 12, SKY_HORIZON_Y - Math.round(mh * 0.65), desCol, mw + 24, Math.round(mh * 0.65) + 12);
   }
 
-  // Far Infected gothic ruined cathedral silhouette (east)
-  const nestX = Math.round(3200 * 0.25 - camX * 0.22 + 40);
+  const nestX = Math.round((state.infectedBase.x - 170) * 0.25 - camX * 0.22 + 40);
   if (nestX > -240 && nestX < viewW + 240) {
     ctx.fillStyle = nidCol;
     for (let k = 0; k < 6; k++) {
@@ -185,7 +177,6 @@ function renderFarSilhouettes(
       const sh = 42 + ((k * 19) % 38);
       px(ctx, sx, SKY_HORIZON_Y - sh, nidCol, 14, sh + 16);
       px(ctx, sx + 4, SKY_HORIZON_Y - sh - 16, nidCol, 6, 16);
-      // Organic pulsing tendril silhouette wrapping spire
       pLine(ctx, sx, SKY_HORIZON_Y - 12, sx + 18, SKY_HORIZON_Y - sh + 6, PAL.bloodDry, 2);
     }
   }
@@ -193,6 +184,7 @@ function renderFarSilhouettes(
 
 function renderMidParallax(
   ctx: CanvasRenderingContext2D,
+  state: WorldState,
   camX: number,
   viewW: number,
   dark: number,
@@ -204,16 +196,13 @@ function renderMidParallax(
     let h = 16;
     let col: string = PAL.slateDark;
 
-    if (wx < BIOME_REFUGIO_END) {
-      // Pine silhouettes & distant timber palisade ridge
+    if (wx < state.biomeRefugioEnd) {
       h = 20 + Math.round(Math.sin(ridgeX * 0.03) * 8 + ((Math.floor(ridgeX / 12) * 7) % 10));
       col = lerpHex('#242123', '#100c0d', dark);
-    } else if (wx < BIOME_DESIERTO_END) {
-      // Stepped sandstone canyon rim
+    } else if (wx < state.biomeDesiertoEnd) {
       h = 14 + Math.round(Math.sin(ridgeX * 0.015) * 10 + Math.cos(ridgeX * 0.04) * 5);
       col = lerpHex('#4a3324', '#18100f', dark);
     } else {
-      // Jagged ruined stone walls & bone spikes
       h = 18 + Math.round(Math.abs(Math.sin(ridgeX * 0.05)) * 18);
       col = lerpHex('#2c181d', '#11070a', dark);
     }
@@ -224,7 +213,8 @@ function renderMidParallax(
 
 /**
  * Renders ground planes, living background biome turf, combat Z-band road,
- * dynamic Mycelium/Carrion carpet, persistent Gore Decals, Props, Veins, Bunker & Main Bases!
+ * dynamic Mycelium/Carrion carpet, persistent Gore Decals, Peñón de Canterlot 2.5D Mountain,
+ * Props, Veins, Bunker, Main Bases, and all Gothic Towers / Canterlot Legacy Relics!
  */
 export function renderGroundAndStructures(
   ctx: CanvasRenderingContext2D,
@@ -233,9 +223,12 @@ export function renderGroundAndStructures(
   viewW: number,
 ): void {
   const startX = Math.max(0, Math.floor(camX) - 16);
-  const endX = Math.min(3600, Math.ceil(camX + viewW) + 16);
+  const endX = Math.min(state.worldWidth, Math.ceil(camX + viewW) + 16);
+  const refEnd = state.biomeRefugioEnd;
+  const desEnd = state.biomeDesiertoEnd;
+  const segCount = state.myceliumGrid.length;
 
-  // 1. Background diorama strip (y: SKY_HORIZON_Y .. ROAD_TOP_Y) & Combat road (ROAD_TOP_Y .. VIEW_H)
+  // 1. Background diorama strip & Combat valley road
   const chunk = 8;
   for (let wx = Math.floor(startX / chunk) * chunk; wx < endX; wx += chunk) {
     const sx = Math.round(wx - camX);
@@ -244,12 +237,12 @@ export function renderGroundAndStructures(
     let roadMain: string = PAL.slateDark;
     let fgDark: string = PAL.abyss;
 
-    if (wx < BIOME_REFUGIO_END) {
+    if (wx < refEnd) {
       bgGround = '#2d2824';
       roadTop = '#3e352e';
       roadMain = '#332b26';
       fgDark = '#171211';
-    } else if (wx < BIOME_DESIERTO_END) {
+    } else if (wx < desEnd) {
       bgGround = '#694a31';
       roadTop = '#7d5b3e';
       roadMain = '#63462e';
@@ -261,37 +254,32 @@ export function renderGroundAndStructures(
       fgDark = '#14090b';
     }
 
-    // Background turf
     ctx.fillStyle = bgGround;
     ctx.fillRect(sx, SKY_HORIZON_Y, chunk, ROAD_TOP_Y - SKY_HORIZON_Y);
-    // Road rim
     ctx.fillStyle = roadTop;
     ctx.fillRect(sx, ROAD_TOP_Y, chunk, 6);
-    // Main combat Z-band
     ctx.fillStyle = roadMain;
     ctx.fillRect(sx, ROAD_TOP_Y + 6, chunk, GROUND_BASE_Y - (ROAD_TOP_Y + 6));
-    // Foreground dark trench / frame edge
     ctx.fillStyle = fgDark;
     ctx.fillRect(sx, GROUND_BASE_Y, chunk, VIEW_H - GROUND_BASE_Y);
 
-    // Organic pseudo-random pixel cobblestones, sand ripples & bone flecks (zero diagonal striping!)
-    const h1 = ((Math.imul(wx ^ 0x9e3779b9, 2246822519) >>> 16) & 255);
-    const h2 = ((Math.imul((wx + 37) ^ 0x85ebca6b, 3266489917) >>> 16) & 255);
+    const h1 = (Math.imul(wx ^ 0x9e3779b9, 2246822519) >>> 16) & 255;
+    const h2 = (Math.imul((wx + 37) ^ 0x85ebca6b, 3266489917) >>> 16) & 255;
     if (h1 < 90) {
-      ctx.fillStyle = wx < BIOME_REFUGIO_END ? PAL.slateMid : wx < BIOME_DESIERTO_END ? PAL.sandLight : PAL.fleshDark;
+      ctx.fillStyle = wx < refEnd ? PAL.slateMid : wx < desEnd ? PAL.sandLight : PAL.fleshDark;
       ctx.fillRect(sx + (h1 % 5), ROAD_TOP_Y + 8 + (h2 % 38), 3 + (h1 % 3), 1);
     }
     if (h2 < 85) {
-      ctx.fillStyle = wx < BIOME_DESIERTO_END ? PAL.sandAbyss : PAL.abyss;
+      ctx.fillStyle = wx < desEnd ? PAL.sandAbyss : PAL.abyss;
       ctx.fillRect(sx + (h2 % 4), ROAD_TOP_Y + 11 + ((h1 * 3) % 34), 3, 1);
     }
   }
 
-  // 2. Continuous Organic Carrion Mycelium / Flesh Carpet spreading across the road!
+  // 2. Continuous Organic Carrion Mycelium / Flesh Carpet spreading across the valley road
   for (let wx = Math.floor(startX / 4) * 4; wx < endX; wx += 4) {
     const segFloat = wx / MYCELIUM_SEG_WIDTH;
-    const s0 = Math.max(0, Math.min(MYCELIUM_SEGMENTS - 1, Math.floor(segFloat)));
-    const s1 = Math.max(0, Math.min(MYCELIUM_SEGMENTS - 1, s0 + 1));
+    const s0 = Math.max(0, Math.min(segCount - 1, Math.floor(segFloat)));
+    const s1 = Math.max(0, Math.min(segCount - 1, s0 + 1));
     const frac = segFloat - Math.floor(segFloat);
     const cov = state.myceliumGrid[s0]! * (1 - frac) + state.myceliumGrid[s1]! * frac;
     if (cov <= 0.08) continue;
@@ -310,21 +298,26 @@ export function renderGroundAndStructures(
       ctx.fillStyle = PAL.bloodDark;
       ctx.fillRect(sx, yTop + 3, 4, yH - 6);
     }
-    // Pulsing arterial sinew veins & tiny spore nodes running organically across the flesh
     const veinY = yTop + Math.round(yH * 0.5 + Math.sin(wx * 0.06) * (yH * 0.24));
     ctx.fillStyle = PAL.bloodMid;
     ctx.fillRect(sx, veinY, 4, 2);
-    if (((wx * 13) % 37) === 0 && cov > 0.35) {
+    if ((wx * 13) % 37 === 0 && cov > 0.35) {
       px(ctx, sx, veinY - 2, PAL.bileMid, 3, 2);
       px(ctx, sx + 1, veinY - 2, PAL.sporePale, 1, 1);
     }
   }
 
-  // 3. Persistent Seeded Gore, Bone & Burrow Crater Decals on the combat road
+  // 2b. EL PEÑÓN DE CANTERLOT (Elevated 2.5D Granite & Weathered Marble Plateau + Single Ramp!)
+  if (state.canterlotBase && MOUNTAIN_RIGHT_X + 80 > camX && RAMP_FOOT_X - 80 < camX + viewW) {
+    drawCanterlotMountainAndRamp(ctx, state, camX);
+  }
+
+  // 3. Persistent Seeded Gore, Bone & Burrow Crater Decals (elevation-aware!)
   for (const d of state.decals) {
     if (d.x < camX - 36 || d.x > camX + viewW + 36) continue;
     const sx = Math.round(d.x - camX);
-    const sy = zToScreenY(d.z);
+    const elevY = getElevationOffsetY(d.elevation, d.x);
+    const sy = zToScreenY(d.z) - elevY;
     const j1 = (d.seed % 7) - 3;
     const j2 = ((d.seed >> 3) % 5) - 2;
     const j3 = ((d.seed >> 6) % 9) - 4;
@@ -363,42 +356,191 @@ export function renderGroundAndStructures(
     }
   }
 
-  // 4. Living Background Props (Sanctuary houses/campfires/crates, Desert bones/wagons, Nest ruin walls/cocoons)
+  // 4. Living Background Props
   for (const prop of state.props) {
     if (prop.x < camX - 90 || prop.x > camX + viewW + 90) continue;
     drawBackgroundProp(ctx, prop, Math.round(prop.x - camX), state.time);
   }
 
-  // 5. Sanctuary Safe Bunker (x = BUNKER_X)
+  // 5. Sanctuary Safe Bunker
   if (BUNKER_X > camX - 90 && BUNKER_X < camX + viewW + 90) {
     drawSanctuaryBunker(ctx, state, Math.round(BUNKER_X - camX));
   }
 
-  // 6. Main Bases (Bastión del Refugio & Corazón del Nido)
+  // 6. Main Bases (Bastión del Refugio, Corazón del Nido, and Trono de la Aguja de Canterlot!)
   if (HEALTHY_BASE_X > camX - 110 && HEALTHY_BASE_X < camX + viewW + 110) {
     drawHealthyMainBase(ctx, state, Math.round(HEALTHY_BASE_X - camX));
   }
-  if (INFECTED_BASE_X > camX - 110 && INFECTED_BASE_X < camX + viewW + 110) {
-    drawInfectedMainBase(ctx, state, Math.round(INFECTED_BASE_X - camX));
+  if (state.infectedBase.x > camX - 110 && state.infectedBase.x < camX + viewW + 110) {
+    drawInfectedMainBase(ctx, state, Math.round(state.infectedBase.x - camX));
+  }
+  if (state.canterlotBase && MOUNTAIN_BASE_X > camX - 120 && MOUNTAIN_BASE_X < camX + viewW + 120) {
+    drawCanterlotMainBase(ctx, state, Math.round(MOUNTAIN_BASE_X - camX));
   }
 
-  // 7. Desert Mineral Veins (Amber Quartz, Corrupted Spore Vents, or 2x Amber Surge!)
+  // 7. Desert Mineral Veins
   for (const v of state.veins) {
     if (v.x < camX - 50 || v.x > camX + viewW + 50) continue;
     const isSurged = state.amberSurgeTimer > 0 && state.amberSurgeVeinId === v.id;
     drawMineralVein(ctx, v, Math.round(v.x - camX), zToScreenY(v.z), state.time, isSurged);
   }
 
-  // 7b. Dynamic Contested Desert Objective: Lost Canterlot Supply Caravan!
+  // 7b. Dynamic Contested Desert Objective: Lost Canterlot Supply Caravan
   if (state.caravan && state.caravan.x > camX - 70 && state.caravan.x < camX + viewW + 70) {
     drawDesertCaravan(ctx, state.caravan, Math.round(state.caravan.x - camX), state.time);
   }
 
-  // 8. Tactical Build Nodes & All 10 Constructed Gothic Towers / Organic Structures!
+  // 8. Tactical Build Nodes, Buried Desert Relics & All 14 Constructed Structures
   for (const node of state.buildNodes) {
     if (node.x < camX - 70 || node.x > camX + viewW + 70) continue;
     drawBuildNodeAndTower(ctx, state, node, Math.round(node.x - camX));
   }
+}
+
+/**
+ * Renders the monumental elevated Peñón de Canterlot (granite & weathered marble plateau,
+ * sheer eastern cliff, ancient gothic arches, torn royal crimson banners, and the SINGLE
+ * stepped stone ascent ramp from RAMP_FOOT_X to RAMP_TOP_X).
+ */
+function drawCanterlotMountainAndRamp(
+  ctx: CanvasRenderingContext2D,
+  state: WorldState,
+  camX: number,
+): void {
+  const topY = ROAD_TOP_Y - MOUNTAIN_ELEVATION_PX;
+  const platLeft = Math.round(RAMP_TOP_X - camX);
+  const platRight = Math.round(MOUNTAIN_RIGHT_X - camX);
+  const platW = platRight - platLeft;
+  const cliffBot = ROAD_TOP_Y + 4;
+  const cliffH = cliffBot - topY;
+
+  // 1. Massive weathered marble/granite mountain cliff body under the summit
+  px(ctx, platLeft - 6, topY + 26, PAL.ink, platW + 24, cliffH - 24);
+  px(ctx, platLeft - 4, topY + 28, PAL.slateDark, platW + 20, cliffH - 26);
+  // Chiseled vertical granite buttresses & carved ruined cathedral relief arches along cliff face!
+  for (let bx = platLeft + 14; bx < platRight - 14; bx += 56) {
+    px(ctx, bx, topY + 28, PAL.marbleDark, 14, cliffH - 26);
+    px(ctx, bx + 2, topY + 28, PAL.marbleMid, 4, cliffH - 28);
+    // Dark recessed gothic arch niche between buttresses
+    px(ctx, bx + 20, topY + 34, PAL.abyss, 26, cliffH - 36);
+    px(ctx, bx + 22, topY + 32, PAL.slateMid, 22, 3);
+    // Torn royal crimson banner hanging over cliff wall
+    const sway = Math.round(Math.sin(state.time * 3.2 + bx * 0.05) * 1.5);
+    px(ctx, bx + 30, topY + 28, PAL.royalCrimson, 7, 22);
+    px(ctx, bx + 31 + sway, topY + 48, PAL.royalCrimsonLight, 5, 6);
+    px(ctx, bx + 32, topY + 30, PAL.goldMid, 3, 14);
+  }
+  // Sheer eastern cliff drop-off crags
+  px(ctx, platRight + 6, topY + 32, PAL.ink, 14, cliffH - 30);
+  px(ctx, platRight + 8, topY + 38, PAL.slateMid, 12, cliffH - 36);
+  px(ctx, platRight + 16, topY + 52, PAL.sandDark, 14, cliffH - 50);
+
+  // 2. Elevated Marble-Cobblestone Summit Road & Gilded Parapet Lip
+  px(ctx, platLeft - 2, topY - 2, PAL.ink, platW + 10, 32);
+  px(ctx, platLeft, topY, PAL.marbleMid, platW + 6, 6);
+  px(ctx, platLeft, topY + 6, PAL.marbleDark, platW + 6, 22);
+  // Subtle funeral-gold royal trim line running along the summit terrace
+  px(ctx, platLeft + 4, topY + 4, PAL.goldDeep, platW - 2, 2);
+  px(ctx, platLeft, topY + 26, PAL.marbleLight, platW + 6, 3);
+  px(ctx, platLeft, topY + 29, PAL.goldDeep, platW + 6, 2);
+
+  // 3. THE SINGLE STONE ENTRANCE RAMP (RAMP_FOOT_X = 1760 -> RAMP_TOP_X = 1910)
+  const rampStartX = Math.round(RAMP_FOOT_X - camX);
+  const rampEndX = Math.round(RAMP_TOP_X - camX);
+  const rampSpan = Math.max(1, rampEndX - rampStartX);
+  const steps = 30;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const rx = Math.round(rampStartX + t * rampSpan);
+    const ry = Math.round(ROAD_TOP_Y - t * MOUNTAIN_ELEVATION_PX);
+    const colW = Math.ceil(rampSpan / steps) + 1;
+    // Stone support masonry beneath ramp
+    px(ctx, rx, ry + 26, PAL.ink, colW, Math.max(2, cliffBot - (ry + 24)));
+    px(ctx, rx, ry + 27, PAL.slateDark, colW, Math.max(1, cliffBot - (ry + 26)));
+    // Cobblestone stepped ramp deck
+    px(ctx, rx, ry - 2, PAL.ink, colW, 30);
+    px(ctx, rx, ry, i % 2 === 0 ? PAL.marbleLight : PAL.marbleMid, colW, 5);
+    px(ctx, rx, ry + 5, PAL.marbleDark, colW, 21);
+    px(ctx, rx, ry + 25, PAL.goldDeep, colW, 2);
+  }
+  // Ramp entry stone marker & golden torch brazier at RAMP_FOOT_X
+  px(ctx, rampStartX - 6, ROAD_TOP_Y - 16, PAL.ink, 8, 22);
+  px(ctx, rampStartX - 5, ROAD_TOP_Y - 15, PAL.marbleMid, 6, 20);
+  px(ctx, rampStartX - 4, ROAD_TOP_Y - 19, PAL.goldBright, 4, 4);
+  // Crisp signifier tag at ramp entrance
+  ctx.font = 'bold 6px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = PAL.ink;
+  ctx.fillText('▲ ACCESO AGUJA', rampStartX + 18, ROAD_TOP_Y - 22);
+  ctx.fillStyle = PAL.goldPale;
+  ctx.fillText('▲ ACCESO AGUJA', rampStartX + 17, ROAD_TOP_Y - 23);
+}
+
+/**
+ * Renders El Trono de la Aguja de Canterlot (weathered marble & funeral-gold cathedral fortress
+ * perched atop the mountain summit, strictly gothic with ZERO neon).
+ */
+function drawCanterlotMainBase(
+  ctx: CanvasRenderingContext2D,
+  state: WorldState,
+  sx: number,
+): void {
+  const base = state.canterlotBase;
+  if (!base) return;
+  const y = ROAD_TOP_Y + 6 - MOUNTAIN_ELEVATION_PX;
+  const dmgPct = 1 - base.hp / base.maxHp;
+
+  // Monumental gothic marble keep & gilded flying buttresses
+  px(ctx, sx - 42, y - 82, PAL.ink, 84, 82);
+  px(ctx, sx - 40, y - 80, PAL.marbleDark, 80, 80);
+  px(ctx, sx - 36, y - 78, PAL.marbleMid, 72, 22);
+  px(ctx, sx - 34, y - 76, PAL.marbleLight, 68, 6);
+
+  // Twin side cathedral towers + towering central solar spire
+  px(ctx, sx - 38, y - 104, PAL.ink, 18, 28);
+  px(ctx, sx - 36, y - 102, PAL.marbleMid, 14, 26);
+  px(ctx, sx - 34, y - 112, PAL.goldDeep, 10, 10);
+  px(ctx, sx + 20, y - 104, PAL.ink, 18, 28);
+  px(ctx, sx + 22, y - 102, PAL.marbleMid, 14, 26);
+  px(ctx, sx + 24, y - 112, PAL.goldDeep, 10, 10);
+
+  px(ctx, sx - 17, y - 122, PAL.ink, 34, 46);
+  px(ctx, sx - 15, y - 120, PAL.marbleLight, 30, 44);
+  px(ctx, sx - 11, y - 134, PAL.goldMid, 22, 14);
+  px(ctx, sx - 5, y - 144, PAL.goldBright, 10, 10);
+  px(ctx, sx - 2, y - 152, PAL.goldPale, 4, 8);
+
+  // Royal Crimson & Gold Rose Window + Imperial Banner
+  pEllipse(ctx, sx, y - 92, 9, 9, PAL.ink);
+  pEllipse(ctx, sx, y - 92, 7, 7, PAL.royalCrimson);
+  pEllipse(ctx, sx, y - 92, 4, 4, PAL.goldBright);
+  px(ctx, sx - 1, y - 94, PAL.goldPale, 2, 4);
+
+  const wave = Math.round(Math.sin(state.time * 4.5) * 2);
+  px(ctx, sx - 31, y - 126, PAL.goldMid, 2, 16);
+  px(ctx, sx - 29, y - 125, PAL.royalCrimson, 14, 7);
+  px(ctx, sx - 21, y - 124 + wave, PAL.royalCrimsonLight, 6, 5);
+  px(ctx, sx - 25, y - 123, PAL.goldBright, 4, 2);
+
+  // Sealed Gilded Vault Doors
+  px(ctx, sx - 15, y - 38, PAL.ink, 30, 38);
+  px(ctx, sx - 13, y - 36, PAL.goldDeep, 26, 36);
+  px(ctx, sx - 11, y - 34, PAL.goldMid, 10, 34);
+  px(ctx, sx + 1, y - 34, PAL.goldMid, 10, 34);
+  px(ctx, sx - 1, y - 36, PAL.ink, 2, 36);
+
+  if (dmgPct > 0.25) {
+    pLine(ctx, sx - 22, y - 66, sx - 8, y - 36, PAL.ink, 2);
+  }
+  if (dmgPct > 0.6) {
+    pLine(ctx, sx + 22, y - 70, sx + 6, y - 30, PAL.royalCrimson, 2);
+  }
+  if (base.hitFlash > 0) {
+    ctx.fillStyle = 'rgba(242, 223, 160, 0.42)';
+    ctx.fillRect(sx - 40, y - 134, 80, 134);
+  }
+
+  drawStructureHpBar(ctx, sx, y - 158, 70, base.hp, base.maxHp, PAL.goldBright);
 }
 
 function drawDesertCaravan(
@@ -410,62 +552,52 @@ function drawDesertCaravan(
   const y = ROAD_TOP_Y + 26;
   const pulse = Math.sin(time * 5.2 + caravan.pulsePhase);
 
-  // Ground capture zone ring (tug-of-war faction tint)
-  const zoneCol =
-    caravan.capture > 8
-      ? PAL.tallowMid
-      : caravan.capture < -8
-        ? PAL.bloodMid
-        : PAL.boneShadow;
-  pEllipse(ctx, sx, y + 3, 28 + Math.round(pulse * 2), 7, zoneCol);
+  const capCol =
+    caravan.capturingFaction === 'canterlot'
+      ? PAL.goldPale
+      : caravan.capturingFaction === 'healthy'
+        ? PAL.tallowPale
+        : caravan.capturingFaction === 'infected'
+          ? PAL.bloodBright
+          : PAL.boneShadow;
+  pEllipse(ctx, sx, y + 3, 28 + Math.round(pulse * 2), 7, capCol);
   pEllipse(ctx, sx, y + 3, 24, 5, PAL.sandDark);
 
-  // Wrecked Canterlot-era armored supply wagon (weathered dark wood + brass trim)
   px(ctx, sx - 20, y - 16, PAL.ink, 40, 14);
   px(ctx, sx - 19, y - 15, PAL.woodDark, 38, 12);
   px(ctx, sx - 18, y - 14, PAL.woodMid, 36, 5);
-  // Gilded Canterlot crest plate & iron strapping
   px(ctx, sx - 12, y - 15, PAL.ironMid, 2, 12);
   px(ctx, sx + 10, y - 15, PAL.ironMid, 2, 12);
   px(ctx, sx - 4, y - 13, PAL.tallowMid, 8, 6);
   px(ctx, sx - 2, y - 12, PAL.amberGlint, 4, 4);
-  // Arched weathered canvas canopy remnant
   px(ctx, sx - 16, y - 22, PAL.ink, 24, 7);
   px(ctx, sx - 15, y - 21, PAL.boneShadow, 22, 5);
   px(ctx, sx - 14, y - 20, PAL.parchment, 18, 2);
 
-  // Spilled supply crates & amber chest beside wagon
   px(ctx, sx + 14, y - 8, PAL.ink, 9, 8);
   px(ctx, sx + 15, y - 7, PAL.woodLight, 7, 6);
   px(ctx, sx + 17, y - 6, PAL.amberGlint, 3, 2);
 
-  // Broken spoke wheels
   pEllipse(ctx, sx - 12, y - 2, 6, 6, PAL.ink);
   pEllipse(ctx, sx - 12, y - 2, 4, 4, PAL.woodLight);
   px(ctx, sx - 13, y - 3, PAL.ironLight, 2, 2);
   pEllipse(ctx, sx + 11, y - 1, 5, 5, PAL.ink);
   pEllipse(ctx, sx + 11, y - 1, 3, 3, PAL.woodMid);
 
-  // Fluttering distress pennant on broken mast
   const wave = Math.round(Math.sin(time * 6.5) * 2);
   px(ctx, sx - 16, y - 38, PAL.ironMid, 2, 18);
   px(ctx, sx - 14, y - 37, PAL.tallowBright, 11, 5);
   px(ctx, sx - 5, y - 36 + wave, PAL.tallowMid, 5, 4);
 
-  // Tug-of-war capture progress bar (-100 Infected <-> +100 Healthy)
+  // 3-way capture bar (0..100 filled in capturingFaction color)
   const barW = 44;
   const bx = Math.round(sx - barW / 2);
   const by = y - 47;
   px(ctx, bx - 1, by - 1, PAL.ink, barW + 2, 6);
   px(ctx, bx, by, PAL.abyss, barW, 4);
-  const midX = Math.round(bx + barW / 2);
-  px(ctx, midX, by, PAL.boneShadow, 1, 4);
-  if (caravan.capture > 0) {
-    const fw = Math.round((caravan.capture / 100) * (barW / 2));
-    px(ctx, midX, by, PAL.tallowPale, fw, 4);
-  } else if (caravan.capture < 0) {
-    const fw = Math.round((-caravan.capture / 100) * (barW / 2));
-    px(ctx, midX - fw, by, PAL.bloodBright, fw, 4);
+  if (caravan.capture > 0 && caravan.capturingFaction) {
+    const fw = Math.round((caravan.capture / 100) * barW);
+    px(ctx, bx, by, capCol, fw, 4);
   }
 
   ctx.font = 'bold 7px monospace';
@@ -856,29 +988,74 @@ function drawBuildNodeAndTower(
   node: BuildNode,
   sx: number,
 ): void {
-  const y = ROAD_TOP_Y + 4;
+  const elevY = getElevationOffsetY(node.elevation, node.x);
+  const y = ROAD_TOP_Y + 4 - elevY;
   const isSelected = state.selectedNodeId === node.id;
+  const isLegacy = Boolean(node.legacyKind);
 
-  // Weathered gothic stone foundation plinth
+  // Weathered gothic stone (or Canterlot gilded marble!) foundation plinth
   px(ctx, sx - 18, y - 3, PAL.ink, 36, 7);
-  px(ctx, sx - 17, y - 2, isSelected ? PAL.tallowMid : PAL.slateMid, 34, 5);
-  px(ctx, sx - 15, y - 1, PAL.slateDark, 30, 3);
+  px(
+    ctx,
+    sx - 17,
+    y - 2,
+    isSelected ? PAL.goldBright : isLegacy ? PAL.marbleMid : PAL.slateMid,
+    34,
+    5,
+  );
+  px(ctx, sx - 15, y - 1, isLegacy ? PAL.marbleDark : PAL.slateDark, 30, 3);
 
   if (isSelected) {
-    // Subtle corner brackets (non-neon parchment/amber)
-    px(ctx, sx - 21, y - 6, PAL.tallowPale, 5, 1);
-    px(ctx, sx - 21, y - 6, PAL.tallowPale, 1, 5);
-    px(ctx, sx + 16, y - 6, PAL.tallowPale, 5, 1);
-    px(ctx, sx + 20, y - 6, PAL.tallowPale, 1, 5);
+    const selCol = isLegacy ? PAL.goldPale : PAL.tallowPale;
+    px(ctx, sx - 21, y - 6, selCol, 5, 1);
+    px(ctx, sx - 21, y - 6, selCol, 1, 5);
+    px(ctx, sx + 16, y - 6, selCol, 5, 1);
+    px(ctx, sx + 20, y - 6, selCol, 1, 5);
   }
 
   if (!node.tower) {
-    // Subtle buildable pulse if player can construct a starter tower on this node!
     const pf = state.playerFaction;
-    const canBuildHere =
-      pf !== null &&
-      canConstructTower(state, pf, node.id, pf === 'healthy' ? 'barricade' : 'bone_wall').ok;
+    const probeKind =
+      pf === 'canterlot'
+        ? node.legacyKind ?? 'desert_obelisk'
+        : pf === 'healthy'
+          ? 'barricade'
+          : 'bone_wall';
+    const canBuildHere = pf !== null && canConstructTower(state, pf, node.id, probeKind).ok;
     const pulseOn = canBuildHere && Math.sin(state.time * 4.5 + node.id) > -0.1;
+
+    if (node.isDesertRelic) {
+      // Half-buried ancient Canterlot Obelisk ruin jutting out of desert sand!
+      px(ctx, sx - 12, y - 16, PAL.ink, 24, 15);
+      px(ctx, sx - 11, y - 15, PAL.marbleDark, 22, 14);
+      px(ctx, sx - 8, y - 24, PAL.ink, 14, 11);
+      px(ctx, sx - 7, y - 23, PAL.marbleMid, 12, 10);
+      px(ctx, sx - 3, y - 28, PAL.marbleLight, 6, 5);
+      // Faint tarnished-gold rune inlay (pulses when Canterlot elite can awaken it!)
+      px(ctx, sx - 2, y - 19, pulseOn ? PAL.goldPale : PAL.goldDeep, 4, 10);
+      pLine(ctx, sx - 6, y - 12, sx + 6, y - 4, PAL.ink, 2);
+      ctx.font = 'bold 6px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = PAL.ink;
+      ctx.fillText('✦ RELIQUIA', sx + 1, y - 31);
+      ctx.fillStyle = pulseOn ? PAL.goldPale : PAL.goldMid;
+      ctx.fillText('✦ RELIQUIA', sx, y - 32);
+      return;
+    }
+
+    if (node.elevation === 'mountain' && node.legacyKind) {
+      // Fallen Mountain Legacy Ruin awaiting restoration!
+      px(ctx, sx - 12, y - 11, PAL.ink, 24, 10);
+      px(ctx, sx - 11, y - 10, PAL.marbleDark, 22, 9);
+      px(ctx, sx - 5, y - 14, PAL.goldDeep, 10, 4);
+      ctx.font = 'bold 6px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = PAL.ink;
+      ctx.fillText('RUINA REAL', sx + 1, y - 18);
+      ctx.fillStyle = pulseOn ? PAL.goldPale : PAL.marbleLight;
+      ctx.fillText('RUINA REAL', sx, y - 19);
+      return;
+    }
 
     if (pulseOn) {
       const col = pf === 'healthy' ? PAL.tallowBright : PAL.bloodFresh;
@@ -887,7 +1064,6 @@ function drawBuildNodeAndTower(
       px(ctx, sx - 4, y - 1, col, 8, 1);
       px(ctx, sx - 1, y - 3, col, 2, 5);
     } else {
-      // Empty build plinth cross-mark so player immediately spots buildable nodes!
       px(ctx, sx - 4, y - 1, PAL.boneShadow, 8, 1);
       px(ctx, sx - 1, y - 3, PAL.boneShadow, 2, 5);
     }
@@ -917,14 +1093,12 @@ function drawTowerStructure(
       px(ctx, sx - 14, y - 20, PAL.ironMid, 28, 4);
       px(ctx, sx - 14, y - 10, PAL.ironDark, 28, 4);
       if (lv2) {
-        // Level II reinforced iron battlements & top spikes + tallow brazier
         px(ctx, sx - 16, y - 33, PAL.ironLight, 32, 4);
         px(ctx, sx - 14, y - 36, PAL.ironMid, 7, 4);
         px(ctx, sx - 3, y - 36, PAL.ironMid, 6, 4);
         px(ctx, sx + 7, y - 36, PAL.ironMid, 7, 4);
         px(ctx, sx - 2, y - 38, PAL.tallowBright, 4, 2);
       }
-      // Forward iron spikes
       for (let sy = lv2 ? -28 : -22; sy <= -6; sy += 7) {
         pLine(ctx, sx + 13, y + sy, sx + (lv2 ? 23 : 21), y + sy - 2, PAL.ironLight, 2);
       }
@@ -936,11 +1110,9 @@ function drawTowerStructure(
       px(ctx, sx - 12, y - 55, lv2 ? PAL.slateDark : PAL.woodDark, 24, 55);
       px(ctx, sx - 10, y - 54, lv2 ? PAL.slateMid : PAL.woodMid, 4, 54);
       px(ctx, sx + 6, y - 54, lv2 ? PAL.slateMid : PAL.woodMid, 4, 54);
-      // Platform & pitched roof
       px(ctx, sx - 16, y - 44, PAL.slateMid, 32, 6);
       px(ctx, sx - 15, y - 62, PAL.ironDark, 30, 7);
       if (lv2) {
-        // Level II iron spire, twin crossbow bay & fluttering gold-tallow pennant
         px(ctx, sx - 18, y - 45, PAL.ironLight, 36, 2);
         px(ctx, sx - 11, y - 68, PAL.ironMid, 22, 6);
         px(ctx, sx + 2, y - 54, PAL.woodLight, 15, 2);
@@ -949,7 +1121,6 @@ function drawTowerStructure(
         px(ctx, sx + 1, y - 75, PAL.tallowBright, 10, 4);
         px(ctx, sx + 7, y - 74 + wv, PAL.tallowMid, 5, 3);
       }
-      // Mounted crossbow & warm hanging lantern
       px(ctx, sx + 2, y - 49, PAL.woodLight, 14, 3);
       px(ctx, sx - 15, y - 36, PAL.tallowBright, 4, 5);
       break;
@@ -960,17 +1131,14 @@ function drawTowerStructure(
       px(ctx, sx - 15, y - 33, PAL.boneShadow, 30, 33);
       px(ctx, sx - 14, y - 32, PAL.parchment, 28, 20);
       if (lv2) {
-        // Level II gothic arched sanctuary roof & gilded solar crest + twin lanterns
         px(ctx, sx - 18, y - 39, PAL.ironDark, 36, 6);
         px(ctx, sx - 12, y - 44, PAL.slateMid, 24, 5);
         px(ctx, sx - 3, y - 49, PAL.tallowPale, 6, 5);
         px(ctx, sx - 17, y - 24, PAL.tallowBright, 3, 5);
         px(ctx, sx + 14, y - 24, PAL.tallowBright, 3, 5);
       }
-      // Dark crimson quarantine cross
       px(ctx, sx - 2, y - 28, PAL.bloodFresh, 4, 12);
       px(ctx, sx - 6, y - 24, PAL.bloodFresh, 12, 4);
-      // Warm interior glow
       px(ctx, sx - 6, y - 12, PAL.tallowMid, 12, 12);
       break;
     }
@@ -981,7 +1149,6 @@ function drawTowerStructure(
       px(ctx, sx - 14, y - 56, PAL.ironMid, 28, 7);
       const fl = Math.floor(time * 10 + t.id) % 3;
       if (lv2) {
-        // Level II twin side braziers & soaring pyre!
         px(ctx, sx - 20, y - 48, PAL.ironDark, 8, 5);
         px(ctx, sx + 12, y - 48, PAL.ironDark, 8, 5);
         px(ctx, sx - 18, y - 54 - (fl % 2), PAL.tallowBright, 4, 6);
@@ -991,7 +1158,6 @@ function drawTowerStructure(
         px(ctx, sx - 5, y - 73, PAL.tallowBright, 10, 16);
         px(ctx, sx - 2, y - 68, PAL.tallowPale, 4, 9);
       } else {
-        // Blazing tallow-gold pyre flames!
         px(ctx, sx - 10, y - 66 - fl, PAL.tallowDeep, 20, 12 + fl);
         px(ctx, sx - 7, y - 70 + (fl % 2), PAL.tallowMid, 14, 14);
         px(ctx, sx - 4, y - 66, PAL.tallowBright, 8, 10);
@@ -1004,7 +1170,6 @@ function drawTowerStructure(
       px(ctx, sx - 17, y - 26, PAL.ink, 34, 26);
       px(ctx, sx - 16, y - 25, PAL.slateMid, 32, 25);
       if (lv2) {
-        // Level II iron-plated casemate, heavier double-banded mortar & shell stack
         px(ctx, sx - 18, y - 29, PAL.ironDark, 36, 6);
         px(ctx, sx - 15, y - 10, PAL.ironDark, 8, 5);
         px(ctx, sx - 14, y - 14, PAL.ironMid, 6, 4);
@@ -1012,10 +1177,84 @@ function drawTowerStructure(
         pLine(ctx, sx - 5, y - 27, sx + 13, y - 49, PAL.ironLight, 5);
         px(ctx, sx + 11, y - 54, PAL.tallowBright, 7, 5);
       } else {
-        // Heavy angled cast-iron mortar barrel
         pLine(ctx, sx - 6, y - 24, sx + 12, y - 46, PAL.ironDark, 10);
         pLine(ctx, sx - 4, y - 25, sx + 11, y - 44, PAL.ironMid, 5);
         px(ctx, sx + 9, y - 48, PAL.tallowMid, 6, 4);
+      }
+      break;
+    }
+    // === CANTERLOT INHERITED LEGACY MONUMENTS & RELICS ===
+    case 'canterlot_gate': {
+      topY = lv2 ? y - 64 : y - 54;
+      const h = lv2 ? 50 : 42;
+      px(ctx, sx - 18, y - h, PAL.ink, 36, h);
+      px(ctx, sx - 17, y - h + 1, PAL.marbleDark, 34, h - 1);
+      px(ctx, sx - 15, y - h + 2, PAL.marbleLight, 30, 8);
+      // Gilded sealed portcullis arch
+      px(ctx, sx - 10, y - 28, PAL.abyss, 20, 28);
+      for (let gx = -8; gx <= 6; gx += 4) {
+        px(ctx, sx + gx, y - 28, PAL.goldMid, 2, 28);
+      }
+      px(ctx, sx - 10, y - 18, PAL.goldBright, 20, 2);
+      // Royal crimson shields on pillars
+      px(ctx, sx - 16, y - 24, PAL.royalCrimson, 4, 9);
+      px(ctx, sx + 12, y - 24, PAL.royalCrimson, 4, 9);
+      if (lv2) {
+        px(ctx, sx - 19, y - h - 6, PAL.goldMid, 38, 6);
+        px(ctx, sx - 4, y - h - 13, PAL.goldBright, 8, 8);
+        px(ctx, sx - 2, y - h - 11, PAL.goldPale, 4, 4);
+        px(ctx, sx - 17, y - h - 9, PAL.tallowBright, 3, 4);
+        px(ctx, sx + 14, y - h - 9, PAL.tallowBright, 3, 4);
+      }
+      break;
+    }
+    case 'solar_obelisk':
+    case 'desert_obelisk': {
+      const isDesert = t.kind === 'desert_obelisk';
+      topY = lv2 ? y - 82 : y - 70;
+      px(ctx, sx - 11, y - 56, PAL.ink, 22, 56);
+      px(ctx, sx - 10, y - 55, PAL.marbleDark, 20, 55);
+      px(ctx, sx - 7, y - 54, PAL.marbleLight, 14, 50);
+      // Tarnished gold solar conduit rune running up shaft
+      px(ctx, sx - 2, y - 50, PAL.goldMid, 4, 42);
+      px(ctx, sx - 1, y - 48 + pulse, PAL.goldPale, 2, 16);
+      // Floating gilded solar prism crown
+      const bob = Math.round(Math.sin(time * 4 + t.id) * 2);
+      px(ctx, sx - 6, y - 66 + bob, PAL.ink, 12, 10);
+      px(ctx, sx - 5, y - 65 + bob, PAL.goldBright, 10, 8);
+      px(ctx, sx - 2, y - 63 + bob, PAL.goldPale, 4, 4);
+      if (isDesert) {
+        // Sandstone rubble piled around awakened desert base
+        px(ctx, sx - 15, y - 6, PAL.sandDark, 30, 6);
+        px(ctx, sx - 13, y - 8, PAL.sandMid, 8, 4);
+      }
+      if (lv2) {
+        // Level II twin gilded flanking pylons & tall solar halo!
+        px(ctx, sx - 17, y - 38, PAL.marbleMid, 5, 38);
+        px(ctx, sx + 12, y - 38, PAL.marbleMid, 5, 38);
+        px(ctx, sx - 16, y - 42, PAL.goldBright, 3, 4);
+        px(ctx, sx + 13, y - 42, PAL.goldBright, 3, 4);
+        px(ctx, sx - 2, y - 77 + bob, PAL.goldPale, 4, 9);
+      }
+      break;
+    }
+    case 'relic_vault': {
+      topY = lv2 ? y - 68 : y - 56;
+      px(ctx, sx - 18, y - 38, PAL.ink, 36, 38);
+      px(ctx, sx - 17, y - 37, PAL.marbleMid, 34, 37);
+      px(ctx, sx - 15, y - 35, PAL.marbleLight, 30, 8);
+      // Vaulted tarnished-gold dome
+      pEllipse(ctx, sx, y - 38, 16, 11, PAL.ink);
+      pEllipse(ctx, sx, y - 38, 14, 9, PAL.goldMid);
+      pEllipse(ctx, sx, y - 40, 9, 5, PAL.goldBright);
+      // Crimson drapes & gilded treasury vault arch
+      px(ctx, sx - 14, y - 26, PAL.royalCrimson, 4, 24);
+      px(ctx, sx + 10, y - 26, PAL.royalCrimson, 4, 24);
+      px(ctx, sx - 7, y - 24, PAL.goldDeep, 14, 24);
+      px(ctx, sx - 5, y - 22, PAL.goldPale, 10, 4);
+      if (lv2) {
+        px(ctx, sx - 5, y - 62, PAL.marbleLight, 10, 18);
+        px(ctx, sx - 3, y - 66, PAL.goldPale, 6, 5);
       }
       break;
     }
@@ -1028,7 +1267,6 @@ function drawTowerStructure(
         pLine(ctx, sx + r, y, sx + r - 3, y - (lv2 ? 38 : 30), PAL.bone, 2);
       }
       if (lv2) {
-        // Level II calcified bone spears & bloody skull-crest
         pLine(ctx, sx - 12, y - 22, sx - 22, y - 28, PAL.bone, 2);
         pLine(ctx, sx - 12, y - 12, sx - 21, y - 15, PAL.boneShadow, 2);
         px(ctx, sx - 5, y - 36, PAL.bloodFresh, 10, 4);
@@ -1042,7 +1280,6 @@ function drawTowerStructure(
       pEllipse(ctx, sx - 2, y - 38, 7, 6, PAL.bileMid);
       px(ctx, sx - 4, y - 40, PAL.bileLight, 5, 4);
       if (lv2) {
-        // Level II twin pulsing toxic bile sacs & bone spines
         pEllipse(ctx, sx - 11, y - 45, 7 + pulse, 7, PAL.fleshMid);
         pEllipse(ctx, sx - 11, y - 46, 4, 4, PAL.bileLight);
         pEllipse(ctx, sx + 10, y - 44, 7 - pulse, 6, PAL.fleshMid);
@@ -1059,7 +1296,6 @@ function drawTowerStructure(
       px(ctx, sx - 4, y - 10, PAL.bloodBright, 2, 2);
       px(ctx, sx + 3, y - 9, PAL.sporePale, 2, 2);
       if (lv2) {
-        // Level II fanged bone jaws framing the burrow maw
         for (let fx = -10; fx <= 10; fx += 5) {
           px(ctx, sx + fx, y - 18, PAL.bone, 2, 5);
         }
@@ -1076,7 +1312,6 @@ function drawTowerStructure(
       px(ctx, sx - 4, y - 53, PAL.sporePale, 3, 2);
       px(ctx, sx + 3, y - 52, PAL.bloodFresh, 3, 2);
       if (lv2) {
-        // Level II twin-tiered fungal crown & hanging spore sacs
         px(ctx, sx - 4, y - 62, PAL.rotMid, 8, 12);
         pEllipse(ctx, sx, y - 62, 11 + pulse, 5, PAL.bileMid);
         px(ctx, sx - 4, y - 64, PAL.sporePale, 8, 2);
@@ -1092,7 +1327,6 @@ function drawTowerStructure(
       pLine(ctx, sx + 2, y - 34, sx - 12, y - 52, PAL.bloodDark, 8);
       px(ctx, sx - 15, y - 55, PAL.bileLight, 6, 5);
       if (lv2) {
-        // Level II rib-plated armored carapace & twin bio-mortar throats
         pLine(ctx, sx - 2, y - 38, sx - 16, y - 62, PAL.bloodMid, 6);
         px(ctx, sx - 19, y - 64, PAL.sporePale, 5, 4);
         pLine(ctx, sx - 14, y - 12, sx - 10, y - 38, PAL.bone, 2);
@@ -1104,7 +1338,7 @@ function drawTowerStructure(
 
   // Structural damage cracks when below 50% HP!
   if (t.hp < t.maxHp * 0.5) {
-    const crackCol = t.faction === 'healthy' ? PAL.ink : PAL.bloodBright;
+    const crackCol = t.faction === 'infected' ? PAL.bloodBright : PAL.ink;
     pLine(ctx, sx - 8, y - 22, sx - 2, y - 12, crackCol, 2);
     pLine(ctx, sx + 6, y - 28, sx + 1, y - 16, crackCol, 1);
     if (t.hp < t.maxHp * 0.25) {
@@ -1116,7 +1350,18 @@ function drawTowerStructure(
   // Tier II gilded / calcified crown pip
   if (lv2) {
     px(ctx, sx - 6, topY - 4, PAL.ink, 12, 4);
-    px(ctx, sx - 5, topY - 3, t.faction === 'healthy' ? PAL.tallowPale : PAL.bloodBright, 10, 2);
+    px(
+      ctx,
+      sx - 5,
+      topY - 3,
+      t.faction === 'canterlot'
+        ? PAL.goldPale
+        : t.faction === 'healthy'
+          ? PAL.tallowPale
+          : PAL.bloodBright,
+      10,
+      2,
+    );
   }
 
   if (t.hitFlash > 0) {
@@ -1131,7 +1376,11 @@ function drawTowerStructure(
     30,
     t.hp,
     t.maxHp,
-    t.faction === 'healthy' ? PAL.tallowBright : PAL.bloodFresh,
+    t.faction === 'canterlot'
+      ? PAL.goldBright
+      : t.faction === 'healthy'
+        ? PAL.tallowBright
+        : PAL.bloodFresh,
   );
 }
 

@@ -1,17 +1,25 @@
 import {
   AIR_CRUISE_ALT,
-  BIOME_DESIERTO_END,
   HEALTHY_BASE_X,
   INFECTED_BASE_X,
+  MOUNTAIN_BASE_X,
+  MOUNTAIN_LEFT_X,
+  MOUNTAIN_RIGHT_X,
   NEST_BONK_WALL_XS,
+  RAMP_FOOT_X,
   TOWER_SPECS,
   UNIT_SPECS,
-  WORLD_WIDTH,
 } from '../core/constants';
+import {
+  areFactionsHostile,
+  canEngageElevation,
+  getHostileBases,
+  shiftCanterlotRefugioTrust,
+} from '../core/diplomacy';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
 import { emitSound } from '../core/state';
-import type { CombatUnit, MineralVein, TowerStructure, WorldState } from '../core/types';
+import type { CombatUnit, ElevationLayer, MainBase, MineralVein, TowerStructure, WorldState } from '../core/types';
 import {
   addMyceliumAt,
   alertNearbyInfected,
@@ -24,6 +32,7 @@ import {
   getMyceliumAt,
   getVeteranDamageMult,
   isLitAt,
+  notifyDiplomacyTransition,
   spawnCombatVfx,
   spawnFloatingText,
   spawnParticle,
@@ -31,12 +40,11 @@ import {
 } from './combat';
 
 /**
- * Deep Individual Utility + FSM AI for every Healthy & Infected combat pony:
- * - Solid wall collision (barricades & bone walls genuinely block ground pushes!)
- * - Active class identities (Guard Shield Wall, Crossbow Slow, Pegasus Dive Bonus,
- *   Purifier Cauterization & Vein Cleansing, Arcanista Area Purge, Errático Pack Frenzy)
- * - Mechanical Light vs Darkness at Blood Moon night!
- * - Reliable player orders, hold leash, Sapper survival vs Scorpions, and Nest wall-bonking antics!
+ * Deep Individual Utility + FSM AI for Healthy, Infected, AND Canterlot Elite combat ponies:
+ * - Solid wall collision (barricades, bone walls & Canterlot Royal Gate genuinely block ground pushes!)
+ * - 2.5D Single-Ramp Mountain Pathing (ground troops route strictly via RAMP_FOOT_X to climb/descend!)
+ * - Emergent Canterlot <-> Refugio border diplomacy tension
+ * - Active class identities for all 3 factions!
  */
 export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void {
   for (let i = state.units.length - 1; i >= 0; i--) {
@@ -51,6 +59,7 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
     if (u.hitFlash > 0) u.hitFlash = Math.max(0, u.hitFlash - dt);
     if (u.attackTimer > 0) u.attackTimer = Math.max(0, u.attackTimer - dt);
     if (u.frenzyTimer > 0) u.frenzyTimer = Math.max(0, u.frenzyTimer - dt);
+    if (u.hasteTimer > 0) u.hasteTimer = Math.max(0, u.hasteTimer - dt);
     if (u.bonkCooldown > 0) u.bonkCooldown = Math.max(0, u.bonkCooldown - dt);
     if (u.slowTimer > 0) u.slowTimer = Math.max(0, u.slowTimer - dt);
     if (u.facingLockTimer > 0) u.facingLockTimer = Math.max(0, u.facingLockTimer - dt);
@@ -62,11 +71,12 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
     u.lastAttackProgress = spec.attackCooldown > 0 ? Math.max(0, u.attackTimer / spec.attackCooldown) : 0;
 
     // Atmospheric micro-feedback: wounded blood drips & critical viral spore wisps
-    if (u.hp < u.maxHp * 0.35 && rng.chance(0.055)) {
+    if (u.hp < u.maxHp * 0.35 && u.kind !== 'marble_sentinel' && rng.chance(0.055)) {
       spawnParticle(state, {
         x: u.x + rng.range(-5, 5),
         y: u.altitude + rng.range(6, 13),
         z: u.z,
+        elevation: u.elevation,
         vx: rng.range(-6, 6),
         vy: rng.range(-4, 6),
         size: 1.5,
@@ -82,6 +92,7 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
         x: u.x + rng.range(-6, 6),
         y: u.altitude + rng.range(10, 18),
         z: u.z,
+        elevation: u.elevation,
         vx: rng.range(-8, 8),
         vy: rng.range(10, 22),
         size: 1.8,
@@ -93,6 +104,20 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
       });
     }
 
+    // Emergent Diplomacy border violation: Refugio units climbing onto Canterlot's sacred Mountain provoke hostility!
+    if (
+      state.canterlotBase &&
+      state.canterlotBase.hp > 0 &&
+      u.faction === 'healthy' &&
+      u.elevation === 'mountain' &&
+      u.x > MOUNTAIN_LEFT_X + 20 &&
+      state.diplomacy.canterlotRefugioStance !== 'truce'
+    ) {
+      shiftCanterlotRefugioTrust(state, -10 * dt, (next, prev) =>
+        notifyDiplomacyTransition(state, next, prev),
+      );
+    }
+
     if (u.state === 'mutating') {
       u.vx = 0;
       u.vz = 0;
@@ -101,34 +126,42 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
 
     if (u.faction === 'healthy') {
       updateHealthyPonyAI(state, u, dt, rng);
+    } else if (u.faction === 'canterlot') {
+      updateCanterlotPonyAI(state, u, dt, rng);
     } else {
       updateInfectedPonyAI(state, u, dt, rng);
     }
 
-    // Solid Wall Collision: ground units cannot walk straight past enemy Barricades / Bone Walls!
+    // Solid Wall Collision: ground units cannot walk straight past hostile Barricades / Bone Walls / Royal Gate!
     if (!spec.isFlying) {
       enforceSolidWallCollision(state, u);
+      // Keep ground units on the mountain strictly within the cliff plateau + ramp
+      if (u.elevation === 'mountain' && u.x > MOUNTAIN_RIGHT_X - 18) {
+        u.x = MOUNTAIN_RIGHT_X - 18;
+        if (u.vx > 0) u.vx = 0;
+      }
     }
 
     // Balanced Z-band depth separation (deterministic tie-breaker by ID)
     applyDepthSeparation(state, u, dt);
 
-    u.x = Math.max(120, Math.min(WORLD_WIDTH - 120, u.x));
+    u.x = Math.max(120, Math.min(state.worldWidth - 120, u.x));
     u.z = Math.max(0.1, Math.min(0.92, u.z));
   }
 }
 
 function enforceSolidWallCollision(state: WorldState, u: CombatUnit): void {
-  const enemyFaction = u.faction === 'healthy' ? 'infected' : 'healthy';
   for (const node of state.buildNodes) {
-    if (!node.tower || node.tower.faction !== enemyFaction || node.tower.hp <= 0) continue;
+    if (!node.tower || node.tower.hp <= 0) continue;
+    if (node.tower.elevation !== u.elevation) continue;
+    if (!areFactionsHostile(state, u.faction, node.tower.faction)) continue;
     if (!TOWER_SPECS[node.tower.kind].isWall) continue;
-    if (u.faction === 'healthy' && u.x > node.x - 22 && u.x < node.x + 12) {
+    if (u.x < node.x && u.x > node.x - 22 && u.vx > 0) {
       u.x = node.x - 22;
-      if (u.vx > 0) u.vx = 0;
-    } else if (u.faction === 'infected' && u.x < node.x + 22 && u.x > node.x - 12) {
+      u.vx = 0;
+    } else if (u.x >= node.x && u.x < node.x + 22 && u.vx < 0) {
       u.x = node.x + 22;
-      if (u.vx < 0) u.vx = 0;
+      u.vx = 0;
     }
   }
 }
@@ -136,7 +169,7 @@ function enforceSolidWallCollision(state: WorldState, u: CombatUnit): void {
 function applyDepthSeparation(state: WorldState, u: CombatUnit, dt: number): void {
   let pushZ = 0;
   for (const other of state.units) {
-    if (other.id === u.id || other.hp <= 0) continue;
+    if (other.id === u.id || other.hp <= 0 || other.elevation !== u.elevation) continue;
     if (Math.abs(other.altitude - u.altitude) > 22) continue;
     const dx = Math.abs(other.x - u.x);
     if (dx < 16) {
@@ -154,16 +187,25 @@ function getEffectiveSpeed(state: WorldState, u: CombatUnit): number {
   const spec = UNIT_SPECS[u.kind];
   let spd = spec.speed;
   if (u.slowTimer > 0) {
-    spd *= 0.72; // Crossbow Containment Bolt slow!
+    spd *= 0.72;
+  }
+  if (u.hasteTimer > 0) {
+    spd *= 1.14;
   }
   if (u.faction === 'healthy') {
     if (u.viralLoad >= 65) spd *= 0.74;
     else if (u.viralLoad >= 30) spd *= 0.88;
-    if (state.weather === 'sandstorm' && u.x > 1160 && u.x < 2440) spd *= 0.86;
-  } else {
-    // Mechanical Light vs Darkness: Night speed buff ONLY applies in darkness!
+    if (
+      state.weather === 'sandstorm' &&
+      u.elevation === 'valley' &&
+      u.x > state.biomeRefugioEnd &&
+      u.x < state.biomeDesiertoEnd
+    ) {
+      spd *= 0.86;
+    }
+  } else if (u.faction === 'infected') {
     if (state.isNight && !isLitAt(state, u.x)) spd *= 1.2;
-    if (getMyceliumAt(state, u.x) > 0.25 && !spec.isFlying) spd *= 1.12;
+    if (u.elevation === 'valley' && getMyceliumAt(state, u.x) > 0.25 && !spec.isFlying) spd *= 1.12;
     if (u.frenzyTimer > 0) spd *= 1.26;
   }
   return spd;
@@ -179,7 +221,7 @@ function updateHealthyPonyAI(
   const speed = getEffectiveSpeed(state, u);
   const lit = isLitAt(state, u.x);
 
-  // Active Hero Trait: Arcanista de la Corona passive Area Viral Purge pulse every ~3s without interrupting her beam!
+  // Active Hero Trait: Arcanista de la Corona passive Area Viral Purge pulse every ~3s
   if (u.kind === 'hero_crown') {
     u.stateTimer -= dt;
     if (u.stateTimer <= 0) {
@@ -203,6 +245,7 @@ function updateHealthyPonyAI(
           x: u.x,
           y: 16,
           z: u.z,
+          elevation: u.elevation,
           facing: u.facing,
           life: 0.4,
           maxLife: 0.4,
@@ -214,10 +257,10 @@ function updateHealthyPonyAI(
     }
   }
 
-  // Morale dynamics (light & heroes stabilize morale; night darkness & Howlers/Apex drain it)
+  // Morale dynamics
   let moraleDelta = 2.2;
   if (u.x < 780 || lit) moraleDelta += 3.2;
-  if (state.isNight && !lit && u.x > 1100) moraleDelta -= 1.3;
+  if (state.isNight && !lit && u.x > state.biomeRefugioEnd - 80) moraleDelta -= 1.3;
 
   for (const other of state.units) {
     if (other.hp <= 0 || other.id === u.id) continue;
@@ -235,9 +278,7 @@ function updateHealthyPonyAI(
 
   if (u.morale < 14 && !spec.isHero) {
     u.state = 'panicking';
-    u.facing = -1;
-    u.vx = -speed * 1.1;
-    u.x += u.vx * dt;
+    moveUnitWithElevation(state, u, HEALTHY_BASE_X + 120, 'valley', speed * 1.1, dt);
     if (!u.speechGlyph && rng.chance(0.05)) {
       u.speechGlyph = '!';
       u.speechTimer = 1.0;
@@ -250,9 +291,9 @@ function updateHealthyPonyAI(
 
   if (u.stance === 'retreat') {
     const safeX = findNearestHealthyDropoffX(state, u.x);
-    if (Math.abs(u.x - safeX) > 28) {
+    if (Math.abs(u.x - safeX) > 28 || u.elevation !== 'valley') {
       u.state = 'moving';
-      moveUnitTowardX(u, safeX, speed * 1.05, dt);
+      moveUnitWithElevation(state, u, safeX, 'valley', speed * 1.05, dt);
       maintainFlyingAltitude(u, dt, false);
       return;
     }
@@ -260,21 +301,20 @@ function updateHealthyPonyAI(
     u.holdAnchorX = safeX;
   }
 
-  // MEDIC SUPPORT: Priority #1 = Purge high viral load, #2 = Heal HP, #3 = Safe corpse incineration!
   if (u.kind === 'medic') {
     const handled = runMedicSupportAI(state, u, speed, dt, rng);
     if (handled) return;
   }
 
-  // SAPPER ECONOMY: If explicitly ordered by player (`orderX`), march there first (unless fleeing); otherwise auto-mine/repair
   if (spec.canMine && u.orderTargetId === null) {
     if (u.orderX !== null) {
-      if (Math.abs(u.orderX - u.x) <= 14) {
+      if (Math.abs(u.orderX - u.x) <= 14 && u.elevation === (u.orderElevation ?? 'valley')) {
         u.orderX = null;
+        u.orderElevation = undefined;
         u.vx = 0;
       } else {
         u.state = 'moving';
-        moveUnitTowardX(u, u.orderX, speed, dt);
+        moveUnitWithElevation(state, u, u.orderX, u.orderElevation ?? 'valley', speed, dt);
         return;
       }
     }
@@ -284,17 +324,17 @@ function updateHealthyPonyAI(
     }
   }
 
-  // SIGHT RANGE (reduced in desert sandstorms or unlit Blood Moon darkness!)
   let sightMod = 1.0;
-  if (state.weather === 'sandstorm' && u.x > 1160 && u.x < 2440) sightMod *= 0.75;
+  if (state.weather === 'sandstorm' && u.x > state.biomeRefugioEnd && u.x < state.biomeDesiertoEnd) {
+    sightMod *= 0.75;
+  }
   if (state.isNight && !lit) sightMod *= 0.82;
   const effectiveSight = spec.sightRange * sightMod;
 
-  // Hold Leash: only applies once unit has reached its destination (`orderX === null`)!
   const holdAnchor = u.stance === 'hold' && u.orderX === null ? (u.holdAnchorX ?? u.x) : null;
   if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 115) {
     u.state = 'moving';
-    moveUnitTowardX(u, holdAnchor, speed, dt);
+    moveUnitWithElevation(state, u, holdAnchor, u.elevation, speed, dt);
     maintainFlyingAltitude(u, dt, false);
     return;
   }
@@ -306,12 +346,12 @@ function updateHealthyPonyAI(
     const dist = Math.abs(enemy.x - u.x);
     const enemySpec = UNIT_SPECS[enemy.kind];
 
-    // Intelligent Kiting with hysteresis (enter < 56px, keep backing off until 82px -> ZERO oscillation!)
     const wantsKite = u.state === 'kiting' ? dist < 82 : dist < 56;
     if (
       !spec.isFlying &&
       spec.attackRange >= 120 &&
       !enemySpec.isFlying &&
+      enemy.elevation === u.elevation &&
       wantsKite &&
       u.attackTimer > 0.22 &&
       u.x > HEALTHY_BASE_X + 60
@@ -330,7 +370,14 @@ function updateHealthyPonyAI(
     }
 
     if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.2);
-    if (dist <= spec.attackRange) {
+    const canStrikeElev = canEngageElevation(
+      u.elevation,
+      u.x,
+      enemy.elevation,
+      enemy.x,
+      Boolean(spec.isFlying) || spec.attackRange >= 85,
+    );
+    if (dist <= spec.attackRange && canStrikeElev) {
       u.state = 'fighting';
       u.vx = 0;
       if (spec.isFlying) {
@@ -341,7 +388,7 @@ function updateHealthyPonyAI(
       }
     } else if (holdAnchor === null || Math.abs(enemy.x - holdAnchor) <= 115) {
       u.state = 'moving';
-      moveUnitTowardX(u, enemy.x, speed, dt);
+      moveUnitWithElevation(state, u, enemy.x, enemy.elevation, speed, dt);
       maintainFlyingAltitude(u, dt, false);
     } else {
       u.state = 'idle';
@@ -356,12 +403,12 @@ function updateHealthyPonyAI(
   }
 
   if (target.base) {
-    engageEnemyBase(state, u, speed, dt, rng);
+    engageEnemyBase(state, u, target.base, speed, dt, rng);
     return;
   }
 
-  // PURIFIER VEIN CLEANSING: Purify Corrupted Desert Veins back into Amber Veins when safe!
-  if (u.kind === 'purifier' || u.kind === 'hero_crown') {
+  // PURIFIER VEIN CLEANSING
+  if ((u.kind === 'purifier' || u.kind === 'hero_crown') && u.elevation === 'valley') {
     for (const v of state.veins) {
       if (v.corrupted && Math.abs(v.x - u.x) <= 130) {
         u.state = 'purging';
@@ -393,8 +440,8 @@ function updateHealthyPonyAI(
     }
   }
 
-  // Only defend against Amber Scorpions if they are attacking nearby or directly blocking our path (don't chase peaceful wildlife!)
-  if (!spec.canMine && u.kind !== 'medic' && !spec.isFlying) {
+  // Defensive check vs Amber Scorpions in valley
+  if (!spec.canMine && u.kind !== 'medic' && !spec.isFlying && u.elevation === 'valley') {
     for (const f of state.fauna) {
       if (f.hp <= 0 || f.kind !== 'amber_scorpion') continue;
       const d = Math.abs(f.x - u.x);
@@ -419,30 +466,349 @@ function updateHealthyPonyAI(
   }
 
   maintainFlyingAltitude(u, dt, false);
-  // True RTS Attack-Move destination: advance toward `orderX` whenever path ahead is clear!
   if (u.orderX !== null) {
-    if (Math.abs(u.orderX - u.x) <= 14) {
+    const destElev = u.orderElevation ?? 'valley';
+    if (Math.abs(u.orderX - u.x) <= 14 && u.elevation === destElev) {
       u.orderX = null;
+      u.orderElevation = undefined;
       u.vx = 0;
       if (u.stance === 'hold') u.holdAnchorX = u.x;
     } else {
       u.state = 'moving';
-      moveUnitTowardX(u, u.orderX, speed, dt);
+      moveUnitWithElevation(state, u, u.orderX, destElev, speed, dt);
     }
     return;
   }
 
   if (u.stance === 'advance') {
-    u.state = 'moving';
-    moveUnitTowardX(u, INFECTED_BASE_X - 42, speed, dt);
+    const hostileBase = pickPrimaryHostileBase(state, 'healthy');
+    if (hostileBase) {
+      u.state = 'moving';
+      moveUnitWithElevation(state, u, hostileBase.x - 42, hostileBase.elevation, speed, dt);
+    } else {
+      u.state = 'idle';
+      u.vx = 0;
+    }
   } else if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 16) {
     u.state = 'moving';
-    moveUnitTowardX(u, holdAnchor, speed * 0.85, dt);
+    moveUnitWithElevation(state, u, holdAnchor, u.elevation, speed * 0.85, dt);
   } else {
     u.state = 'idle';
     u.vx = 0;
     u.facing = 1;
   }
+}
+
+/**
+ * Elite Canterlot Remnants AI:
+ * - Zero morale panic; disciplined garrison holding the elevated Mountain summit unless ordered/dispatched.
+ * - Reliquary Keepers heal, purge, haste allies (+20% attack speed!), and incinerate corpses.
+ * - Vault Marksmen use high-ground summit supremacy without leaping off cliffs!
+ */
+function updateCanterlotPonyAI(
+  state: WorldState,
+  u: CombatUnit,
+  dt: number,
+  rng: SeededRng,
+): void {
+  const spec = UNIT_SPECS[u.kind];
+  const speed = getEffectiveSpeed(state, u);
+  u.morale = 100;
+
+  // Spire Commander passive royal golden pulse every 3.2s
+  if (u.kind === 'spire_commander') {
+    u.stateTimer -= dt;
+    if (u.stateTimer <= 0) {
+      u.stateTimer = 3.2;
+      let buffed = false;
+      for (const ally of state.units) {
+        if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - u.x) <= 145) {
+          if (ally.hp < ally.maxHp) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + 16);
+            buffed = true;
+          }
+          ally.hasteTimer = Math.max(ally.hasteTimer, 2.5);
+        }
+      }
+      if (buffed) {
+        spawnCombatVfx(state, {
+          kind: 'howl_ring',
+          x: u.x,
+          y: 16,
+          z: u.z,
+          elevation: u.elevation,
+          facing: u.facing,
+          life: 0.36,
+          maxLife: 0.36,
+          color: PAL.goldPale,
+          radius: 95,
+        });
+      }
+    }
+  }
+
+  if (u.stance === 'retreat') {
+    const homeX = MOUNTAIN_BASE_X - 95;
+    if (Math.abs(u.x - homeX) > 28 || u.elevation !== 'mountain') {
+      u.state = 'moving';
+      moveUnitWithElevation(state, u, homeX, 'mountain', speed * 1.06, dt);
+      maintainFlyingAltitude(u, dt, false);
+      return;
+    }
+    u.stance = 'hold';
+    u.holdAnchorX = homeX;
+  }
+
+  if (u.kind === 'reliquary_keeper') {
+    const handled = runReliquarySupportAI(state, u, speed, dt, rng);
+    if (handled) return;
+  }
+
+  const holdAnchor = u.stance === 'hold' && u.orderX === null ? (u.holdAnchorX ?? u.x) : null;
+  if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 125) {
+    u.state = 'moving';
+    moveUnitWithElevation(state, u, holdAnchor, u.elevation, speed, dt);
+    maintainFlyingAltitude(u, dt, false);
+    return;
+  }
+
+  const target = acquireBestEnemyTarget(state, u, spec.sightRange);
+
+  if (target.unit) {
+    const enemy = target.unit;
+    const dist = Math.abs(enemy.x - u.x);
+    const enemySpec = UNIT_SPECS[enemy.kind];
+
+    // Valley kiting for Vault Marksmen
+    const wantsKite = u.state === 'kiting' ? dist < 84 : dist < 56;
+    if (
+      !spec.isFlying &&
+      spec.attackRange >= 120 &&
+      u.elevation === 'valley' &&
+      enemy.elevation === 'valley' &&
+      !enemySpec.isFlying &&
+      wantsKite &&
+      u.attackTimer > 0.22
+    ) {
+      u.state = 'kiting';
+      const awayDir: 1 | -1 = enemy.x >= u.x ? -1 : 1;
+      if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.22);
+      u.vx = awayDir * speed * 0.85;
+      u.x += u.vx * dt;
+      return;
+    }
+
+    if (spec.isFlying && enemy.altitude < 22) {
+      runAerialDiveAttack(state, u, enemy, speed, dt, rng);
+      return;
+    }
+
+    if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.2);
+    const canStrikeElev = canEngageElevation(
+      u.elevation,
+      u.x,
+      enemy.elevation,
+      enemy.x,
+      Boolean(spec.isFlying) || spec.attackRange >= 85,
+    );
+    if (dist <= spec.attackRange && canStrikeElev) {
+      u.state = 'fighting';
+      u.vx = 0;
+      if (spec.isFlying) {
+        u.altitude += (enemy.altitude - u.altitude) * Math.min(1, dt * 4);
+      }
+      if (u.attackTimer <= 0) {
+        performUnitAttack(state, u, enemy, rng);
+      }
+    } else if (
+      holdAnchor === null ||
+      (enemy.elevation === u.elevation && Math.abs(enemy.x - holdAnchor) <= 125)
+    ) {
+      u.state = 'moving';
+      moveUnitWithElevation(state, u, enemy.x, enemy.elevation, speed, dt);
+      maintainFlyingAltitude(u, dt, false);
+    } else {
+      u.state = 'idle';
+      u.vx = 0;
+    }
+    return;
+  }
+
+  if (target.tower) {
+    engageEnemyTower(state, u, target.tower, speed, dt, rng);
+    return;
+  }
+
+  if (target.base) {
+    engageEnemyBase(state, u, target.base, speed, dt, rng);
+    return;
+  }
+
+  // Defend against aggressive Amber Scorpions on valley
+  if (u.kind !== 'reliquary_keeper' && !spec.isFlying && u.elevation === 'valley') {
+    for (const f of state.fauna) {
+      if (f.hp <= 0 || f.kind !== 'amber_scorpion') continue;
+      const d = Math.abs(f.x - u.x);
+      if (d <= (f.state === 'attacking' ? Math.min(spec.attackRange + 10, 95) : 40)) {
+        if (d > 4) setUnitFacingSmooth(u, f.x >= u.x ? 1 : -1, 0.25);
+        if (d <= spec.attackRange + 12) {
+          u.state = 'fighting';
+          u.vx = 0;
+          if (u.attackTimer <= 0) {
+            u.attackTimer = spec.attackCooldown;
+            damageFauna(state, f, spec.attackDamage, 'canterlot', rng);
+            emitSound(state, spec.attackRange >= 85 ? 'beam_purge' : 'melee_clang', u.x, 0.5);
+          }
+        } else {
+          u.state = 'moving';
+          moveUnitTowardX(u, f.x, speed, dt);
+        }
+        return;
+      }
+    }
+  }
+
+  maintainFlyingAltitude(u, dt, false);
+  if (u.orderX !== null) {
+    const destElev = u.orderElevation ?? 'valley';
+    if (Math.abs(u.orderX - u.x) <= 14 && u.elevation === destElev) {
+      u.orderX = null;
+      u.orderElevation = undefined;
+      u.vx = 0;
+      if (u.stance === 'hold') u.holdAnchorX = u.x;
+    } else {
+      u.state = 'moving';
+      moveUnitWithElevation(state, u, u.orderX, destElev, speed, dt);
+    }
+    return;
+  }
+
+  if (u.stance === 'advance') {
+    const hostileBase = pickPrimaryHostileBase(state, 'canterlot');
+    if (hostileBase) {
+      u.state = 'moving';
+      const offset = hostileBase.x >= u.x ? -42 : 42;
+      moveUnitWithElevation(state, u, hostileBase.x + offset, hostileBase.elevation, speed, dt);
+    } else {
+      u.state = 'idle';
+      u.vx = 0;
+    }
+  } else if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 16) {
+    u.state = 'moving';
+    moveUnitWithElevation(state, u, holdAnchor, u.elevation, speed * 0.85, dt);
+  } else {
+    u.state = 'idle';
+    u.vx = 0;
+    u.facing = -1;
+  }
+}
+
+function runReliquarySupportAI(
+  state: WorldState,
+  u: CombatUnit,
+  speed: number,
+  dt: number,
+  rng: SeededRng,
+): boolean {
+  let patient: CombatUnit | null = null;
+  let bestScore = 0;
+
+  for (const ally of state.units) {
+    if (ally.faction !== 'canterlot' || ally.hp <= 0 || ally.id === u.id) continue;
+    if (ally.elevation !== u.elevation) continue;
+    const dist = Math.abs(ally.x - u.x);
+    if (dist > 340) continue;
+    const missingPct = 1 - ally.hp / ally.maxHp;
+    let score = missingPct > 0.05 ? missingPct * 95 : 0;
+    if (ally.state === 'fighting' && ally.hasteTimer < 1.0) score += 25;
+    score -= dist * 0.1;
+    if (score > bestScore) {
+      bestScore = score;
+      patient = ally;
+    }
+  }
+
+  if (patient) {
+    const dist = Math.abs(patient.x - u.x);
+    if (dist > 4) setUnitFacingSmooth(u, patient.x >= u.x ? 1 : -1, 0.25);
+    if (dist <= 115) {
+      u.vx = 0;
+      u.state = 'healing';
+      if (u.attackTimer <= 0) {
+        u.attackTimer = 0.85;
+        patient.hp = Math.min(patient.maxHp, patient.hp + 38);
+        patient.viralLoad = 0;
+        patient.hasteTimer = Math.max(patient.hasteTimer, 3.6);
+        emitSound(state, 'heal_chime', u.x, 0.5);
+        spawnCombatVfx(state, {
+          kind: 'heal_beam',
+          x: u.x + u.facing * 8,
+          y: 16,
+          z: u.z,
+          elevation: u.elevation,
+          x2: patient.x,
+          y2: patient.altitude + 14,
+          facing: u.facing,
+          life: 0.25,
+          maxLife: 0.25,
+          color: PAL.goldPale,
+        });
+        for (let k = 0; k < 5; k++) {
+          spawnParticle(state, {
+            x: patient.x + rng.range(-8, 8),
+            y: patient.altitude + rng.range(6, 18),
+            z: patient.z,
+            elevation: patient.elevation,
+            vx: rng.range(-10, 10),
+            vy: rng.range(18, 38),
+            size: 2,
+            color: rng.pick([PAL.goldPale, PAL.goldBright]),
+            life: 0.55,
+            maxLife: 0.55,
+            gravity: -10,
+            kind: 'heal',
+          });
+        }
+      }
+      return true;
+    } else {
+      u.state = 'moving';
+      moveUnitWithElevation(state, u, patient.x, patient.elevation, speed, dt);
+      return true;
+    }
+  }
+
+  // Safely incinerate unburned corpses nearby
+  const enemyVeryClose = state.units.some(
+    (e) =>
+      areFactionsHostile(state, 'canterlot', e.faction) &&
+      e.hp > 0 &&
+      e.elevation === u.elevation &&
+      Math.abs(e.x - u.x) < 90,
+  );
+  if (!enemyVeryClose) {
+    for (const c of state.corpses) {
+      if (!c.incinerated && c.elevation === u.elevation && Math.abs(c.x - u.x) < 130) {
+        if (Math.abs(c.x - u.x) > 48) {
+          u.state = 'moving';
+          moveUnitWithElevation(state, u, c.x, u.elevation, speed, dt);
+        } else if (u.attackTimer <= 0) {
+          u.state = 'purging';
+          u.vx = 0;
+          u.attackTimer = 0.65;
+          u.facing = c.x >= u.x ? 1 : -1;
+          c.incinerated = true;
+          c.burnedTimer = 2.2;
+          state.stats.corpsesIncinerated += 1;
+          emitSound(state, 'incinerate', c.x, 0.5);
+          spawnFloatingText(state, c.x, 16, 'PURIFICADO', PAL.goldPale, 0.9, c.elevation);
+        }
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 function runMedicSupportAI(
@@ -459,6 +825,7 @@ function runMedicSupportAI(
     if (ally.faction !== 'healthy' || ally.hp <= 0 || ally.id === u.id || ally.state === 'mutating') {
       continue;
     }
+    if (ally.elevation !== u.elevation) continue;
     const dist = Math.abs(ally.x - u.x);
     if (dist > 340) continue;
     let score = 0;
@@ -490,13 +857,13 @@ function runMedicSupportAI(
           urgentPatient.viralLoad = Math.max(0, urgentPatient.viralLoad - 34);
         }
         urgentPatient.morale = Math.min(100, urgentPatient.morale + 7);
-        // Secondary quarantine mist lightly cleanses nearby squadmates around the patient
         for (const near of state.units) {
           if (
             near.id !== urgentPatient.id &&
             near.faction === 'healthy' &&
             near.hp > 0 &&
             near.state !== 'mutating' &&
+            near.elevation === urgentPatient.elevation &&
             Math.abs(near.x - urgentPatient.x) <= 46
           ) {
             if (near.viralLoad > 0) near.viralLoad = Math.max(0, near.viralLoad - 6);
@@ -509,6 +876,7 @@ function runMedicSupportAI(
           x: u.x + u.facing * 8,
           y: 16,
           z: u.z,
+          elevation: u.elevation,
           x2: urgentPatient.x,
           y2: urgentPatient.altitude + 14,
           facing: u.facing,
@@ -521,6 +889,7 @@ function runMedicSupportAI(
             x: urgentPatient.x + rng.range(-8, 8),
             y: urgentPatient.altitude + rng.range(6, 18),
             z: urgentPatient.z,
+            elevation: urgentPatient.elevation,
             vx: rng.range(-10, 10),
             vy: rng.range(16, 36),
             size: 2,
@@ -535,21 +904,24 @@ function runMedicSupportAI(
       return true;
     } else {
       u.state = 'moving';
-      moveUnitTowardX(u, urgentPatient.x, speed, dt);
+      moveUnitWithElevation(state, u, urgentPatient.x, urgentPatient.elevation, speed, dt);
       return true;
     }
   }
 
-  // Safely incinerate nearby unburned corpses ONLY when no enemy is right next to the Medic!
   const enemyVeryClose = state.units.some(
-    (e) => e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - u.x) < 95,
+    (e) =>
+      areFactionsHostile(state, 'healthy', e.faction) &&
+      e.hp > 0 &&
+      e.elevation === u.elevation &&
+      Math.abs(e.x - u.x) < 95,
   );
   if (!enemyVeryClose) {
     for (const c of state.corpses) {
-      if (!c.incinerated && Math.abs(c.x - u.x) < 120) {
+      if (!c.incinerated && c.elevation === u.elevation && Math.abs(c.x - u.x) < 120) {
         if (Math.abs(c.x - u.x) > 42) {
           u.state = 'moving';
-          moveUnitTowardX(u, c.x, speed, dt);
+          moveUnitWithElevation(state, u, c.x, u.elevation, speed, dt);
         } else if (u.attackTimer <= 0) {
           u.state = 'purging';
           u.vx = 0;
@@ -559,7 +931,7 @@ function runMedicSupportAI(
           c.burnedTimer = 2.4;
           state.stats.corpsesIncinerated += 1;
           emitSound(state, 'incinerate', c.x, 0.55);
-          spawnFloatingText(state, c.x, 16, 'INCINERADO', PAL.tallowBright, 0.9);
+          spawnFloatingText(state, c.x, 16, 'INCINERADO', PAL.tallowBright, 0.9, c.elevation);
         }
         return true;
       }
@@ -576,21 +948,27 @@ function runSapperEconomyAI(
   dt: number,
   rng: SeededRng,
 ): boolean {
-  // Flee with hysteresis (enter < 84px, keep fleeing until > 135px -> ZERO edge vibration!)
   const fleeRange = u.state === 'kiting' ? 135 : 84;
   for (const e of state.units) {
-    if (e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - u.x) < fleeRange) {
+    if (
+      areFactionsHostile(state, 'healthy', e.faction) &&
+      e.hp > 0 &&
+      e.elevation === u.elevation &&
+      Math.abs(e.x - u.x) < fleeRange
+    ) {
       u.state = 'kiting';
-      moveUnitTowardX(u, HEALTHY_BASE_X, speed * 1.12, dt);
+      moveUnitWithElevation(state, u, HEALTHY_BASE_X, 'valley', speed * 1.12, dt);
       return true;
     }
   }
   const scorpFleeRange = u.state === 'kiting' ? 76 : 46;
-  for (const f of state.fauna) {
-    if (f.hp > 0 && f.kind === 'amber_scorpion' && f.state === 'attacking' && Math.abs(f.x - u.x) < scorpFleeRange) {
-      u.state = 'kiting';
-      moveUnitTowardX(u, HEALTHY_BASE_X, speed * 1.1, dt);
-      return true;
+  if (u.elevation === 'valley') {
+    for (const f of state.fauna) {
+      if (f.hp > 0 && f.kind === 'amber_scorpion' && f.state === 'attacking' && Math.abs(f.x - u.x) < scorpFleeRange) {
+        u.state = 'kiting';
+        moveUnitTowardX(u, HEALTHY_BASE_X, speed * 1.1, dt);
+        return true;
+      }
     }
   }
 
@@ -599,12 +977,13 @@ function runSapperEconomyAI(
     if (
       node.tower &&
       node.tower.faction === 'healthy' &&
+      node.tower.elevation === u.elevation &&
       node.tower.hp < node.tower.maxHp * 0.92 &&
       Math.abs(node.x - u.x) < 160
     ) {
       if (Math.abs(node.x - u.x) > 26) {
         u.state = 'moving';
-        moveUnitTowardX(u, node.x, speed, dt);
+        moveUnitWithElevation(state, u, node.x, node.elevation, speed, dt);
       } else {
         u.state = 'mining';
         u.vx = 0;
@@ -620,12 +999,11 @@ function runSapperEconomyAI(
 
   const anyActiveVein = state.veins.some((v) => !v.corrupted && v.amberRemaining > 0);
 
-  // Deliver full load OR deliver partial load if no veins remain!
   if (u.carryOre >= u.carryMax || (!anyActiveVein && u.carryOre >= 1)) {
     const dropX = findNearestHealthyDropoffX(state, u.x);
-    if (Math.abs(u.x - dropX) > 26) {
+    if (Math.abs(u.x - dropX) > 26 || u.elevation !== 'valley') {
       u.state = 'returning_ore';
-      moveUnitTowardX(u, dropX, speed * 0.94, dt);
+      moveUnitWithElevation(state, u, dropX, 'valley', speed * 0.94, dt);
     } else {
       state.healthyEco.secondary += u.carryOre;
       state.stats.amberHarvested += u.carryOre;
@@ -657,9 +1035,9 @@ function runSapperEconomyAI(
 
   if (targetVein) {
     const dx = Math.abs(targetVein.x - u.x);
-    if (dx > 22) {
+    if (dx > 22 || u.elevation !== 'valley') {
       u.state = 'moving';
-      moveUnitTowardX(u, targetVein.x, speed, dt);
+      moveUnitWithElevation(state, u, targetVein.x, 'valley', speed, dt);
     } else {
       u.state = 'mining';
       u.vx = 0;
@@ -703,12 +1081,12 @@ function updateInfectedPonyAI(
 ): void {
   const spec = UNIT_SPECS[u.kind];
   const speed = getEffectiveSpeed(state, u);
+  const nestShift = state.infectedBase.x - INFECTED_BASE_X;
 
   if (u.orderX !== null) {
     u.alerted = true;
   }
 
-  // Local Pheromone Beacon check (strictly within 560px radius, not map-wide!)
   const rawBeacon = state.beacons.length > 0 ? state.beacons[state.beacons.length - 1]! : null;
   const localBeacon = rawBeacon && Math.abs(rawBeacon.x - u.x) <= 560 ? rawBeacon : null;
 
@@ -725,12 +1103,11 @@ function updateInfectedPonyAI(
   }
 
   // "SEEMINGLY HARMLESS" INSTINCTIVE NEST ROUTINES (wall-bonking, clowning, bone-poking!)
-  if (!u.alerted && u.x >= BIOME_DESIERTO_END - 40) {
+  if (!u.alerted && u.elevation === 'valley' && u.x >= state.biomeDesiertoEnd - 40) {
     if (spec.isFlying) {
-      // Unalerted Winged Stalker lazily circles above the Nest ruins until wave/alert!
       u.state = 'stumble_wander';
       maintainFlyingAltitude(u, dt, false);
-      const patrolX = 2940 + Math.sin(u.animTime * 0.45 + u.animPhase) * 240;
+      const patrolX = 2940 + nestShift + Math.sin(u.animTime * 0.45 + u.animPhase) * 240;
       moveUnitTowardX(u, patrolX, speed * 0.42, dt);
       return;
     }
@@ -739,7 +1116,7 @@ function updateInfectedPonyAI(
   }
 
   // SPORE WEAVER: Corrupt Desert Mineral Veins into pulsing Spore Vents!
-  if (spec.canCorruptVein && !target.unit) {
+  if (spec.canCorruptVein && !target.unit && u.elevation === 'valley') {
     const handled = runSporeWeaverCorruptAI(state, u, speed, dt, rng);
     if (handled) return;
   }
@@ -747,10 +1124,10 @@ function updateInfectedPonyAI(
   // WOUNDED INFECTED FEED ON FRESH CORPSES
   if (!spec.isFlying && u.hp < u.maxHp * 0.72 && !target.unit) {
     for (const c of state.corpses) {
-      if (!c.incinerated && c.biomassRemaining > 2 && Math.abs(c.x - u.x) < 110) {
+      if (!c.incinerated && c.elevation === u.elevation && c.biomassRemaining > 2 && Math.abs(c.x - u.x) < 110) {
         if (Math.abs(c.x - u.x) > 16) {
           u.state = 'moving';
-          moveUnitTowardX(u, c.x, speed, dt);
+          moveUnitWithElevation(state, u, c.x, c.elevation, speed, dt);
         } else {
           u.state = 'feeding';
           u.vx = 0;
@@ -764,6 +1141,7 @@ function updateInfectedPonyAI(
               x: c.x,
               y: 5,
               z: c.z,
+              elevation: c.elevation,
               vx: rng.range(-18, 18),
               vy: rng.range(18, 38),
               size: 2,
@@ -780,8 +1158,8 @@ function updateInfectedPonyAI(
     }
   }
 
-  // OPPORTUNISTIC BITE ON CLOSE DESERT FAUNA (never detour/chase tiny critters across the desert!)
-  if (!target.unit && u.x > 1140 && u.x < 2480) {
+  // OPPORTUNISTIC BITE ON CLOSE DESERT FAUNA
+  if (!target.unit && u.elevation === 'valley' && u.x > state.biomeRefugioEnd && u.x < state.biomeDesiertoEnd) {
     for (const f of state.fauna) {
       if (f.hp <= 0) continue;
       if (Math.abs(f.altitude - u.altitude) > 26) continue;
@@ -807,7 +1185,7 @@ function updateInfectedPonyAI(
   }
 
   // MAUL FLEEING SANCTUARY CIVILIANS if Infected breach the Refugio
-  if (u.x < 1180) {
+  if (u.elevation === 'valley' && u.x < state.biomeRefugioEnd + 20) {
     let preyCiv = null;
     let bestD = 180;
     for (const civ of state.civilians) {
@@ -837,8 +1215,13 @@ function updateInfectedPonyAI(
     }
   }
 
-  // HOWLER SUPPORT: scream shockwave shatters Healthy morale & buffs nearby Infected into Frenzy!
-  if (u.kind === 'howler' && target.unit && Math.abs(target.unit.x - u.x) <= spec.attackRange) {
+  // HOWLER SUPPORT
+  if (
+    u.kind === 'howler' &&
+    target.unit &&
+    canEngageElevation(u.elevation, u.x, target.unit.elevation, target.unit.x, true) &&
+    Math.abs(target.unit.x - u.x) <= spec.attackRange
+  ) {
     u.state = 'fighting';
     u.vx = 0;
     if (Math.abs(target.unit.x - u.x) > 4) setUnitFacingSmooth(u, target.unit.x >= u.x ? 1 : -1, 0.24);
@@ -850,6 +1233,7 @@ function updateInfectedPonyAI(
         x: u.x,
         y: 18,
         z: u.z,
+        elevation: u.elevation,
         facing: u.facing,
         life: 0.38,
         maxLife: 0.38,
@@ -879,7 +1263,14 @@ function updateInfectedPonyAI(
     }
 
     if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.2);
-    if (dist <= spec.attackRange) {
+    const canStrikeElev = canEngageElevation(
+      u.elevation,
+      u.x,
+      enemy.elevation,
+      enemy.x,
+      Boolean(spec.isFlying) || spec.attackRange >= 85,
+    );
+    if (dist <= spec.attackRange && canStrikeElev) {
       u.state = u.frenzyTimer > 0 ? 'frenzy' : 'fighting';
       u.vx = 0;
       if (spec.isFlying) {
@@ -890,7 +1281,7 @@ function updateInfectedPonyAI(
       }
     } else {
       u.state = u.frenzyTimer > 0 ? 'frenzy' : 'moving';
-      moveUnitTowardX(u, enemy.x, speed, dt);
+      moveUnitWithElevation(state, u, enemy.x, enemy.elevation, speed, dt);
       maintainFlyingAltitude(u, dt, false);
     }
     return;
@@ -902,36 +1293,44 @@ function updateInfectedPonyAI(
   }
 
   if (target.base) {
-    engageEnemyBase(state, u, speed, dt, rng);
+    engageEnemyBase(state, u, target.base, speed, dt, rng);
     return;
   }
 
   maintainFlyingAltitude(u, dt, false);
-  // True RTS Attack-Move destination for Infected orders!
   if (u.orderX !== null) {
-    if (Math.abs(u.orderX - u.x) <= 14) {
+    const destElev = u.orderElevation ?? 'valley';
+    if (Math.abs(u.orderX - u.x) <= 14 && u.elevation === destElev) {
       u.orderX = null;
+      u.orderElevation = undefined;
       u.vx = 0;
     } else {
       u.state = 'moving';
-      moveUnitTowardX(u, u.orderX, speed, dt);
+      moveUnitWithElevation(state, u, u.orderX, destElev, speed, dt);
     }
     return;
   }
 
   if (localBeacon) {
-    if (Math.abs(localBeacon.x - u.x) > 34) {
+    if (Math.abs(localBeacon.x - u.x) > 34 || u.elevation !== 'valley') {
       u.state = 'moving';
-      moveUnitTowardX(u, localBeacon.x, speed, dt);
+      moveUnitWithElevation(state, u, localBeacon.x, 'valley', speed, dt);
       return;
     }
   }
 
   if (u.stance === 'advance') {
-    u.state = 'moving';
-    moveUnitTowardX(u, HEALTHY_BASE_X + 42, speed, dt);
+    const hostileBase = pickPrimaryHostileBase(state, 'infected');
+    if (hostileBase) {
+      u.state = 'moving';
+      const offset = hostileBase.x >= u.x ? -42 : 42;
+      moveUnitWithElevation(state, u, hostileBase.x + offset, hostileBase.elevation, speed, dt);
+    } else {
+      u.state = 'idle';
+      u.vx = 0;
+    }
   } else {
-    if (u.x > 2520 && !state.isNight && u.frenzyTimer <= 0) {
+    if (u.x > state.biomeDesiertoEnd + 80 && !state.isNight && u.frenzyTimer <= 0) {
       u.alerted = false;
     }
     u.state = 'idle';
@@ -947,6 +1346,7 @@ function runSeeminglyHarmlessNestAI(
   dt: number,
   rng: SeededRng,
 ): void {
+  const nestShift = state.infectedBase.x - INFECTED_BASE_X;
   u.stateTimer -= dt;
 
   if (
@@ -955,11 +1355,11 @@ function runSeeminglyHarmlessNestAI(
     u.state !== 'corpse_poking' &&
     u.state !== 'stumble_wander'
   ) {
-    pickHarmlessNestAntic(u, rng);
+    pickHarmlessNestAntic(state, u, rng);
   }
 
   if (u.state === 'wall_bonking') {
-    const wallX = u.bonkWallX ?? rng.pick(NEST_BONK_WALL_XS);
+    const wallX = u.bonkWallX ?? (rng.pick(NEST_BONK_WALL_XS) + nestShift);
     u.bonkWallX = wallX;
     const standX = wallX - 15;
     u.z += (0.1 - u.z) * Math.min(1, dt * 3);
@@ -992,7 +1392,7 @@ function runSeeminglyHarmlessNestAI(
         }
       }
       if (u.stateTimer <= 0) {
-        pickHarmlessNestAntic(u, rng);
+        pickHarmlessNestAntic(state, u, rng);
       }
     }
   } else if (u.state === 'clowning') {
@@ -1007,10 +1407,9 @@ function runSeeminglyHarmlessNestAI(
       u.speechTimer = 1.0;
     }
     if (u.stateTimer <= 0) {
-      pickHarmlessNestAntic(u, rng);
+      pickHarmlessNestAntic(state, u, rng);
     }
   } else if (u.state === 'corpse_poking') {
-    // Actually walk over to nearby bone pile or corpse to poke it curiously!
     const boneProp = state.props.find((p) => p.kind === 'bone_pile' && Math.abs(p.x - u.x) < 260);
     if (boneProp && Math.abs(boneProp.x - u.x) > 16) {
       moveUnitTowardX(u, boneProp.x, speed * 0.4, dt);
@@ -1022,26 +1421,27 @@ function runSeeminglyHarmlessNestAI(
       }
     }
     if (u.stateTimer <= 0) {
-      pickHarmlessNestAntic(u, rng);
+      pickHarmlessNestAntic(state, u, rng);
     }
   } else {
-    const targetX = u.bonkWallX ?? 2980;
+    const targetX = u.bonkWallX ?? (2980 + nestShift);
     if (Math.abs(u.x - targetX) > 14) {
       moveUnitTowardX(u, targetX, speed * 0.35, dt);
     } else {
       u.vx = 0;
     }
     if (u.stateTimer <= 0) {
-      pickHarmlessNestAntic(u, rng);
+      pickHarmlessNestAntic(state, u, rng);
     }
   }
 }
 
-function pickHarmlessNestAntic(u: CombatUnit, rng: SeededRng): void {
+function pickHarmlessNestAntic(state: WorldState, u: CombatUnit, rng: SeededRng): void {
+  const nestShift = state.infectedBase.x - INFECTED_BASE_X;
   const roll = rng.next();
   if (roll < 0.44) {
     u.state = 'wall_bonking';
-    u.bonkWallX = rng.pick(NEST_BONK_WALL_XS);
+    u.bonkWallX = rng.pick(NEST_BONK_WALL_XS) + nestShift;
     u.stateTimer = rng.range(6, 12);
   } else if (roll < 0.74) {
     u.state = 'clowning';
@@ -1051,7 +1451,7 @@ function pickHarmlessNestAntic(u: CombatUnit, rng: SeededRng): void {
     u.stateTimer = rng.range(3.5, 6.5);
   } else {
     u.state = 'stumble_wander';
-    u.bonkWallX = rng.range(2600, 3290);
+    u.bonkWallX = rng.range(2600 + nestShift, 3290 + nestShift);
     u.stateTimer = rng.range(4, 7);
   }
 }
@@ -1123,11 +1523,13 @@ function runAerialDiveAttack(
   const spec = UNIT_SPECS[u.kind];
   const dist = Math.abs(enemy.x - u.x);
 
+  // Flyers align elevation layer smoothly with their dive target
+  u.elevation = enemy.elevation;
+
   if (u.diveState === 'recovering') {
     u.state = 'moving';
     u.altitude = Math.min(AIR_CRUISE_ALT, u.altitude + 72 * dt);
-    // Pull cleanly back toward friendly air side instead of flipping facing against enemy.x every frame!
-    const pullBackDir: 1 | -1 = u.faction === 'healthy' ? -1 : 1;
+    const pullBackDir: 1 | -1 = u.faction === 'infected' ? 1 : -1;
     moveUnitTowardX(u, enemy.x + pullBackDir * 58, speed * 0.82, dt);
     if (u.altitude >= AIR_CRUISE_ALT - 6) {
       u.diveState = 'cruising';
@@ -1149,7 +1551,6 @@ function runAerialDiveAttack(
     }
     u.altitude = Math.max(12, u.altitude - 105 * dt);
     if (dist <= spec.attackRange + 8 && u.altitude <= 26 && u.attackTimer <= 0) {
-      // Active Class Trait: Pegasus dive-bomb bonus (+40%) vs Infected backline supports!
       const isBacklineTarget = enemy.kind === 'spore_weaver' || enemy.kind === 'howler';
       performUnitAttack(state, u, enemy, rng, isBacklineTarget ? 1.4 : 1.0);
       u.diveState = 'recovering';
@@ -1172,66 +1573,84 @@ function performUnitAttack(
   const vetMult = getVeteranDamageMult(attacker);
   const totalDamageMult = damageMult * vetMult;
 
-  // Active Trait: Errático Pack Frenzy (+10% attack speed per 2 nearby Erráticos, max +30%)
   let packMult = 1.0;
   if (attacker.kind === 'erratic') {
     let pack = 0;
     for (const ally of state.units) {
-      if (ally.id !== attacker.id && ally.kind === 'erratic' && ally.hp > 0 && Math.abs(ally.x - attacker.x) < 75) {
+      if (
+        ally.id !== attacker.id &&
+        ally.kind === 'erratic' &&
+        ally.hp > 0 &&
+        ally.elevation === attacker.elevation &&
+        Math.abs(ally.x - attacker.x) < 75
+      ) {
         pack += 1;
       }
     }
     packMult = Math.max(0.7, 1 - Math.floor(pack / 2) * 0.1);
   }
 
-  attacker.attackTimer = spec.attackCooldown * packMult * (attacker.frenzyTimer > 0 ? 0.78 : 1.0);
+  const hasteMult = attacker.hasteTimer > 0 ? 0.8 : 1.0;
+  attacker.attackTimer =
+    spec.attackCooldown * packMult * hasteMult * (attacker.frenzyTimer > 0 ? 0.78 : 1.0);
 
   if (spec.attackRange >= 85) {
     const dx = target.x - attacker.x;
     const dy = target.altitude + 12 - (attacker.altitude + 14);
     const dist = Math.max(1, Math.hypot(dx, dy));
+    const isGoldLance = attacker.kind === 'vault_marksman' || attacker.kind === 'spire_commander';
     const isBeam = attacker.kind === 'purifier' || attacker.kind === 'hero_crown';
     const isBile = attacker.faction === 'infected';
     const isCrossbow = attacker.kind === 'crossbow';
-    const projSpeed = isBeam ? 360 : isBile ? 215 : 300;
+    const projSpeed = isGoldLance ? 410 : isBeam ? 360 : isBile ? 215 : 300;
 
     spawnProjectile(state, {
       faction: attacker.faction,
-      kind: isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
+      kind: isGoldLance ? 'gold_lance' : isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
       x: attacker.x + attacker.facing * 10,
       y: attacker.altitude + 14,
       z: attacker.z,
+      elevation: target.elevation,
       vx: (dx / dist) * projSpeed,
-      vy: (dy / dist) * projSpeed + (isBile ? 24 : 6),
-      gravity: isBeam ? 0 : isBile ? 80 : 18,
+      vy: (dy / dist) * projSpeed + (isBile ? 24 : isGoldLance || isBeam ? 0 : 6),
+      gravity: isGoldLance || isBeam ? 0 : isBile ? 80 : 18,
       targetX: target.x,
       targetY: target.altitude + 12,
       targetId: target.id,
       damage: spec.attackDamage * totalDamageMult,
       armorPen: spec.armorPen,
       viralInflict: spec.viralInflict,
-      splashRadius: attacker.kind === 'apex_moth' ? 32 : 0,
+      splashRadius: attacker.kind === 'apex_moth' ? 32 : attacker.kind === 'spire_commander' ? 28 : 0,
       canHitAir: Boolean(spec.canHitAir),
       life: 1.8,
       maxLife: 1.8,
-      color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
-      cauterize: isBeam,
-      slowDuration: isCrossbow ? 1.3 : 0,
+      color: isGoldLance
+        ? PAL.goldBright
+        : isBeam
+          ? PAL.tallowPale
+          : isBile
+            ? PAL.bileLight
+            : PAL.parchment,
+      cauterize: isBeam || isGoldLance,
+      slowDuration: isCrossbow ? 1.3 : attacker.kind === 'vault_marksman' ? 1.5 : 0,
       attackerId: attacker.id,
     });
 
     emitSound(
       state,
-      isBeam ? 'beam_purge' : isBile ? 'pustule_burst' : 'crossbow',
+      isGoldLance || isBeam ? 'beam_purge' : isBile ? 'pustule_burst' : 'crossbow',
       attacker.x,
-      isBeam ? 0.65 : 0.55,
+      isGoldLance || isBeam ? 0.65 : 0.55,
     );
   } else {
-    // Mechanical Light vs Darkness: Night damage bonus ONLY in darkness!
     const nightDarkBonus =
       attacker.faction === 'infected' && state.isNight && !isLitAt(state, attacker.x) ? 1.18 : 1.0;
     const ripperShadowPen =
       attacker.kind === 'ripper' && state.isNight && !isLitAt(state, attacker.x) ? 6 : 0;
+    const cauterizesMelee =
+      attacker.kind === 'solar_halberdier' ||
+      attacker.kind === 'royal_seraph' ||
+      attacker.kind === 'marble_sentinel';
 
     damageUnit(
       state,
@@ -1242,11 +1661,38 @@ function performUnitAttack(
       attacker.faction,
       rng,
       attacker,
+      { cauterize: cauterizesMelee },
     );
 
-    // Emit crisp pixel Combat VFX (slash arc, blood claw X, or fang bite flash!)
+    // CANTERLOT HALBERDIER CLEAVE: sweeps up to 2 extra nearby hostiles for 65% cauterizing damage!
+    if (attacker.kind === 'solar_halberdier' || attacker.kind === 'marble_sentinel') {
+      let cleaved = 0;
+      const cleaveCap = attacker.kind === 'marble_sentinel' ? 3 : 2;
+      const cleaveRadius = attacker.kind === 'marble_sentinel' ? 46 : 38;
+      for (const extra of state.units) {
+        if (cleaved >= cleaveCap) break;
+        if (extra.id === target.id || extra.hp <= 0) continue;
+        if (extra.elevation !== target.elevation || extra.altitude > 24) continue;
+        if (!areFactionsHostile(state, attacker.faction, extra.faction)) continue;
+        if (Math.abs(extra.x - target.x) <= cleaveRadius) {
+          damageUnit(
+            state,
+            extra,
+            spec.attackDamage * totalDamageMult * 0.65,
+            spec.armorPen,
+            0,
+            attacker.faction,
+            rng,
+            attacker,
+            { cauterize: true, isSplash: true },
+          );
+          cleaved += 1;
+        }
+      }
+    }
+
     const vfxKind =
-      attacker.faction === 'healthy'
+      attacker.faction !== 'infected'
         ? 'slash'
         : attacker.kind === 'ripper' || attacker.kind === 'apex_chimera'
           ? 'claw'
@@ -1256,16 +1702,26 @@ function performUnitAttack(
       x: target.x,
       y: target.altitude + 13,
       z: target.z,
+      elevation: target.elevation,
       facing: attacker.facing,
       life: 0.2,
       maxLife: 0.2,
-      color: vfxKind === 'slash' ? PAL.parchment : PAL.bloodBright,
-      radius: spec.isHero ? 16 : 11,
+      color:
+        attacker.faction === 'canterlot'
+          ? PAL.goldBright
+          : vfxKind === 'slash'
+            ? PAL.parchment
+            : PAL.bloodBright,
+      radius: spec.isHero || attacker.kind === 'marble_sentinel' ? 17 : 11,
     });
 
     emitSound(
       state,
-      attacker.faction === 'infected' ? 'bite' : 'melee_clang',
+      attacker.kind === 'marble_sentinel'
+        ? 'mortar_boom'
+        : attacker.faction === 'infected'
+          ? 'bite'
+          : 'melee_clang',
       attacker.x,
       0.55,
     );
@@ -1282,66 +1738,97 @@ function engageEnemyTower(
 ): void {
   const spec = UNIT_SPECS[u.kind];
   const vetMult = getVeteranDamageMult(u);
+  const siegeMult = u.kind === 'marble_sentinel' ? 1.6 : 1.0;
   const dist = Math.abs(tower.x - u.x);
   u.facing = tower.x >= u.x ? 1 : -1;
-  if (dist <= spec.attackRange + 16) {
+  const canStrikeElev = canEngageElevation(
+    u.elevation,
+    u.x,
+    tower.elevation,
+    tower.x,
+    Boolean(spec.isFlying) || spec.attackRange >= 85,
+  );
+  if (dist <= spec.attackRange + 16 && canStrikeElev) {
     u.state = 'fighting';
     u.vx = 0;
     if (spec.isFlying && spec.attackRange < 60) {
+      u.elevation = tower.elevation;
       u.altitude = Math.max(22, u.altitude - 65 * dt);
     }
     if (u.attackTimer <= 0) {
-      u.attackTimer = spec.attackCooldown;
+      u.attackTimer = spec.attackCooldown * (u.hasteTimer > 0 ? 0.8 : 1.0);
       if (spec.attackRange >= 85) {
+        const isGoldLance = u.kind === 'vault_marksman' || u.kind === 'spire_commander';
         const isBeam = u.kind === 'purifier' || u.kind === 'hero_crown';
         const isBile = u.faction === 'infected';
-        // Aim properly downward from flying units (fixes apex_moth overshooting towers!)
         const startY = u.altitude + 14;
         const dx = tower.x - u.x;
         const dy = 24 - startY;
         const dLen = Math.max(1, Math.hypot(dx, dy));
-        const spd = isBeam ? 340 : 240;
+        const spd = isGoldLance ? 400 : isBeam ? 340 : 240;
         spawnProjectile(state, {
           faction: u.faction,
-          kind: isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
+          kind: isGoldLance ? 'gold_lance' : isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
           x: u.x + u.facing * 10,
           y: startY,
           z: u.z,
+          elevation: tower.elevation,
           vx: (dx / dLen) * spd,
           vy: (dy / dLen) * spd + (isBile && startY < 30 ? 22 : 0),
-          gravity: isBeam ? 0 : 65,
+          gravity: isGoldLance || isBeam ? 0 : 65,
           targetX: tower.x,
           targetY: 24,
           targetId: null,
-          damage: spec.attackDamage * vetMult,
+          damage: spec.attackDamage * vetMult * siegeMult,
           armorPen: spec.armorPen,
           viralInflict: 0,
           splashRadius: 0,
           canHitAir: false,
           life: 1.6,
           maxLife: 1.6,
-          color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
+          color: isGoldLance
+            ? PAL.goldBright
+            : isBeam
+              ? PAL.tallowPale
+              : isBile
+                ? PAL.bileLight
+                : PAL.parchment,
           attackerId: u.id,
         });
       } else {
-        damageTower(state, tower, spec.attackDamage * vetMult, spec.armorPen, rng);
+        damageTower(state, tower, spec.attackDamage * vetMult * siegeMult, spec.armorPen, rng);
         spawnCombatVfx(state, {
-          kind: u.faction === 'healthy' ? 'slash' : 'claw',
+          kind: u.faction === 'infected' ? 'claw' : 'slash',
           x: tower.x - u.facing * 8,
           y: 18,
           z: u.z,
+          elevation: tower.elevation,
           facing: u.facing,
           life: 0.18,
           maxLife: 0.18,
-          color: u.faction === 'healthy' ? PAL.parchment : PAL.bloodBright,
-          radius: 12,
+          color:
+            u.faction === 'canterlot'
+              ? PAL.goldBright
+              : u.faction === 'healthy'
+                ? PAL.parchment
+                : PAL.bloodBright,
+          radius: u.kind === 'marble_sentinel' ? 17 : 12,
         });
-        emitSound(state, u.faction === 'infected' ? 'flesh_tear' : 'melee_clang', tower.x, 0.5);
+        emitSound(
+          state,
+          u.kind === 'marble_sentinel'
+            ? 'mortar_boom'
+            : u.faction === 'infected'
+              ? 'flesh_tear'
+              : 'melee_clang',
+          tower.x,
+          0.55,
+        );
       }
     }
   } else {
     u.state = 'moving';
-    moveUnitTowardX(u, tower.x, speed, dt);
+    moveUnitWithElevation(state, u, tower.x, tower.elevation, speed, dt);
     maintainFlyingAltitude(u, dt, false);
   }
 }
@@ -1349,109 +1836,161 @@ function engageEnemyTower(
 function engageEnemyBase(
   state: WorldState,
   u: CombatUnit,
+  enemyBase: MainBase,
   speed: number,
   dt: number,
   rng: SeededRng,
 ): void {
   const spec = UNIT_SPECS[u.kind];
   const vetMult = getVeteranDamageMult(u);
-  const enemyBase = u.faction === 'healthy' ? state.infectedBase : state.healthyBase;
+  const siegeMult = u.kind === 'marble_sentinel' ? 1.6 : 1.0;
   const dist = Math.abs(enemyBase.x - u.x);
   u.facing = enemyBase.x >= u.x ? 1 : -1;
-  if (dist <= spec.attackRange + 36) {
+  const canStrikeElev = canEngageElevation(
+    u.elevation,
+    u.x,
+    enemyBase.elevation,
+    enemyBase.x,
+    Boolean(spec.isFlying) || spec.attackRange >= 85,
+  );
+  if (dist <= spec.attackRange + 36 && canStrikeElev) {
     u.state = 'fighting';
     u.vx = 0;
     if (spec.isFlying && spec.attackRange < 60) {
+      u.elevation = enemyBase.elevation;
       u.altitude = Math.max(28, u.altitude - 65 * dt);
     }
     if (u.attackTimer <= 0) {
-      u.attackTimer = spec.attackCooldown;
+      u.attackTimer = spec.attackCooldown * (u.hasteTimer > 0 ? 0.8 : 1.0);
       if (spec.attackRange >= 85) {
+        const isGoldLance = u.kind === 'vault_marksman' || u.kind === 'spire_commander';
         const isBeam = u.kind === 'purifier' || u.kind === 'hero_crown';
         const isBile = u.faction === 'infected';
         const startY = u.altitude + 14;
         const dx = enemyBase.x - u.x;
         const dy = 36 - startY;
         const dLen = Math.max(1, Math.hypot(dx, dy));
-        const spd = isBeam ? 350 : 250;
+        const spd = isGoldLance ? 410 : isBeam ? 350 : 250;
         spawnProjectile(state, {
           faction: u.faction,
-          kind: isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
+          kind: isGoldLance ? 'gold_lance' : isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
           x: u.x + u.facing * 10,
           y: startY,
           z: u.z,
+          elevation: enemyBase.elevation,
           vx: (dx / dLen) * spd,
           vy: (dy / dLen) * spd,
-          gravity: isBeam ? 0 : 45,
+          gravity: isGoldLance || isBeam ? 0 : 45,
           targetX: enemyBase.x,
           targetY: 36,
           targetId: null,
-          damage: spec.attackDamage * vetMult,
+          damage: spec.attackDamage * vetMult * siegeMult,
           armorPen: spec.armorPen,
           viralInflict: 0,
           splashRadius: 0,
           canHitAir: false,
           life: 1.6,
           maxLife: 1.6,
-          color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
+          color: isGoldLance
+            ? PAL.goldBright
+            : isBeam
+              ? PAL.tallowPale
+              : isBile
+                ? PAL.bileLight
+                : PAL.parchment,
           attackerId: u.id,
         });
-        emitSound(state, isBeam ? 'beam_purge' : isBile ? 'pustule_burst' : 'crossbow', u.x, 0.55);
+        emitSound(
+          state,
+          isGoldLance || isBeam ? 'beam_purge' : isBile ? 'pustule_burst' : 'crossbow',
+          u.x,
+          0.55,
+        );
       } else {
-        damageBase(state, enemyBase, spec.attackDamage * vetMult, rng);
+        damageBase(state, enemyBase, spec.attackDamage * vetMult * siegeMult, rng);
         spawnCombatVfx(state, {
-          kind: u.faction === 'healthy' ? 'slash' : 'claw',
+          kind: u.faction === 'infected' ? 'claw' : 'slash',
           x: enemyBase.x - u.facing * 24,
           y: 26,
           z: u.z,
+          elevation: enemyBase.elevation,
           facing: u.facing,
           life: 0.2,
           maxLife: 0.2,
-          color: u.faction === 'healthy' ? PAL.parchment : PAL.bloodBright,
-          radius: 14,
+          color:
+            u.faction === 'canterlot'
+              ? PAL.goldBright
+              : u.faction === 'healthy'
+                ? PAL.parchment
+                : PAL.bloodBright,
+          radius: u.kind === 'marble_sentinel' ? 18 : 14,
         });
-        emitSound(state, u.faction === 'infected' ? 'flesh_tear' : 'melee_clang', enemyBase.x, 0.65);
+        emitSound(
+          state,
+          u.kind === 'marble_sentinel'
+            ? 'mortar_boom'
+            : u.faction === 'infected'
+              ? 'flesh_tear'
+              : 'melee_clang',
+          enemyBase.x,
+          0.65,
+        );
       }
     }
   } else {
     u.state = 'moving';
-    moveUnitTowardX(u, enemyBase.x, speed, dt);
+    moveUnitWithElevation(state, u, enemyBase.x, enemyBase.elevation, speed, dt);
     maintainFlyingAltitude(u, dt, false);
   }
+}
+
+function pickPrimaryHostileBase(state: WorldState, faction: CombatUnit['faction']): MainBase | null {
+  const hostiles = getHostileBases(state, faction);
+  if (hostiles.length === 0) return null;
+  if (faction === 'healthy' || faction === 'canterlot') {
+    const inf = hostiles.find((b) => b.faction === 'infected');
+    if (inf) return inf;
+  }
+  if (faction === 'infected') {
+    const h = hostiles.find((b) => b.faction === 'healthy');
+    if (h) return h;
+  }
+  return hostiles[0] ?? null;
 }
 
 function acquireBestEnemyTarget(
   state: WorldState,
   u: CombatUnit,
   sight: number,
-): { unit: CombatUnit | null; tower: TowerStructure | null; base: boolean } {
+): { unit: CombatUnit | null; tower: TowerStructure | null; base: MainBase | null } {
   const spec = UNIT_SPECS[u.kind];
-  const enemyFaction = u.faction === 'healthy' ? 'infected' : 'healthy';
+  const isRangedOrAir = Boolean(spec.isFlying) || spec.attackRange >= 85;
 
   if (u.orderTargetId !== null) {
     const forced = state.units.find(
-      (x) => x.id === u.orderTargetId && x.hp > 0 && x.faction === enemyFaction,
+      (x) => x.id === u.orderTargetId && x.hp > 0 && areFactionsHostile(state, u.faction, x.faction),
     );
     if (forced && (spec.canHitAir || forced.altitude < 24)) {
-      return { unit: forced, tower: null, base: false };
+      return { unit: forced, tower: null, base: null };
     }
     u.orderTargetId = null;
   }
 
-  // First check blocking enemy WALLS (`isWall`) directly in front of ground melee units!
   let blockingWall: TowerStructure | null = null;
   let blockingWallDist = sight + 24;
   let bestTower: TowerStructure | null = null;
   let bestTowerDist = sight + 24;
 
   for (const node of state.buildNodes) {
-    if (!node.tower || node.tower.faction !== enemyFaction) continue;
+    if (!node.tower || node.tower.hp <= 0) continue;
+    if (!areFactionsHostile(state, u.faction, node.tower.faction)) continue;
+    if (!canEngageElevation(u.elevation, u.x, node.tower.elevation, node.x, isRangedOrAir)) continue;
     const d = Math.abs(node.x - u.x);
     if (d < bestTowerDist) {
       bestTowerDist = d;
       bestTower = node.tower;
     }
-    if (TOWER_SPECS[node.tower.kind].isWall && d < blockingWallDist) {
+    if (node.tower.elevation === u.elevation && TOWER_SPECS[node.tower.kind].isWall && d < blockingWallDist) {
       blockingWallDist = d;
       blockingWall = node.tower;
     }
@@ -1461,25 +2000,40 @@ function acquireBestEnemyTarget(
   let bestScore = -Infinity;
 
   for (const e of state.units) {
-    if (e.hp <= 0 || e.faction !== enemyFaction) continue;
+    if (e.hp <= 0 || !areFactionsHostile(state, u.faction, e.faction)) continue;
     if (!spec.canHitAir && e.altitude > 24) continue;
+    if (
+      !canEngageElevation(
+        u.elevation,
+        u.x,
+        e.elevation,
+        e.x,
+        Boolean(spec.isFlying) || (u.elevation === 'mountain' && spec.attackRange >= 85),
+      )
+    ) {
+      continue;
+    }
     const dist = Math.abs(e.x - u.x);
     if (dist > sight) continue;
 
-    // Ground melee cannot reach a unit standing behind an intact enemy Wall!
-    if (blockingWall && !spec.isFlying && spec.attackRange < 55) {
+    // Ground melee cannot reach a unit standing behind an intact hostile Wall on same elevation!
+    if (blockingWall && !spec.isFlying && spec.attackRange < 55 && e.elevation === u.elevation) {
       const wallBetween =
-        (u.faction === 'healthy' && blockingWall.x > u.x && e.x > blockingWall.x) ||
-        (u.faction === 'infected' && blockingWall.x < u.x && e.x < blockingWall.x);
+        (u.x < blockingWall.x && e.x > blockingWall.x) ||
+        (u.x > blockingWall.x && e.x < blockingWall.x);
       if (wallBetween) continue;
     }
 
     let score = 260 - dist;
     if (spec.isFlying && UNIT_SPECS[e.kind].isFlying) score += 95;
-    if (u.kind === 'winged_stalker' && (e.kind === 'medic' || e.kind === 'crossbow')) score += 80;
-    if (u.kind === 'pegasus_lancer' && (e.kind === 'spore_weaver' || e.kind === 'howler')) score += 75;
-    if (u.kind === 'bloater' && e.kind === 'guard') score += 45;
-    if (u.faction === 'healthy' && spec.attackRange >= 120 && (e.kind === 'bloater' || e.kind === 'howler')) {
+    if (u.kind === 'winged_stalker' && (e.kind === 'medic' || e.kind === 'crossbow' || e.kind === 'reliquary_keeper')) {
+      score += 80;
+    }
+    if ((u.kind === 'pegasus_lancer' || u.kind === 'royal_seraph') && (e.kind === 'spore_weaver' || e.kind === 'howler')) {
+      score += 75;
+    }
+    if (u.kind === 'bloater' && (e.kind === 'guard' || e.kind === 'solar_halberdier')) score += 45;
+    if (u.faction !== 'infected' && spec.attackRange >= 120 && (e.kind === 'bloater' || e.kind === 'howler')) {
       score += 55;
     }
 
@@ -1490,17 +2044,21 @@ function acquireBestEnemyTarget(
   }
 
   if (blockingWall && !spec.isFlying && blockingWallDist < 48 && !bestUnit) {
-    return { unit: null, tower: blockingWall, base: false };
+    return { unit: null, tower: blockingWall, base: null };
   }
-  if (bestUnit) return { unit: bestUnit, tower: null, base: false };
-  if (bestTower) return { unit: null, tower: bestTower, base: false };
+  if (bestUnit) return { unit: bestUnit, tower: null, base: null };
+  if (bestTower) return { unit: null, tower: bestTower, base: null };
 
-  const enemyBase = u.faction === 'healthy' ? state.infectedBase : state.healthyBase;
-  if (Math.abs(enemyBase.x - u.x) <= sight + 55) {
-    return { unit: null, tower: null, base: true };
+  for (const enemyBase of getHostileBases(state, u.faction)) {
+    if (!canEngageElevation(u.elevation, u.x, enemyBase.elevation, enemyBase.x, isRangedOrAir)) {
+      continue;
+    }
+    if (Math.abs(enemyBase.x - u.x) <= sight + 55) {
+      return { unit: null, tower: null, base: enemyBase };
+    }
   }
 
-  return { unit: null, tower: null, base: false };
+  return { unit: null, tower: null, base: null };
 }
 
 function setUnitFacingSmooth(u: CombatUnit, desired: 1 | -1, lockSec = 0.22): void {
@@ -1521,6 +2079,66 @@ function moveUnitTowardX(u: CombatUnit, targetX: number, speed: number, dt: numb
   const step = Math.min(Math.abs(dx), speed * dt);
   u.vx = dir * speed;
   u.x += dir * step;
+}
+
+/**
+ * 2.5D Single-Ramp Mountain Pathing:
+ * - On Classic 2-way map (no Canterlot base), moves directly in valley.
+ * - Flying units soar freely between valley and mountain.
+ * - Ground units changing elevation MUST route through the SINGLE stone entrance ramp at RAMP_FOOT_X!
+ */
+export function moveUnitWithElevation(
+  state: WorldState,
+  u: CombatUnit,
+  targetX: number,
+  targetElev: ElevationLayer,
+  speed: number,
+  dt: number,
+): void {
+  if (!state.canterlotBase) {
+    u.elevation = 'valley';
+    moveUnitTowardX(u, targetX, speed, dt);
+    return;
+  }
+
+  const spec = UNIT_SPECS[u.kind];
+  if (spec.isFlying) {
+    moveUnitTowardX(u, targetX, speed, dt);
+    if (targetElev === 'mountain' && u.x >= MOUNTAIN_LEFT_X - 40 && u.x <= MOUNTAIN_RIGHT_X + 40) {
+      u.elevation = 'mountain';
+    } else if (targetElev === 'valley') {
+      u.elevation = 'valley';
+    }
+    return;
+  }
+
+  if (u.elevation === targetElev) {
+    if (u.elevation === 'mountain') {
+      const clamped = Math.max(RAMP_FOOT_X - 6, Math.min(MOUNTAIN_RIGHT_X - 20, targetX));
+      moveUnitTowardX(u, clamped, speed, dt);
+    } else {
+      moveUnitTowardX(u, targetX, speed, dt);
+    }
+    return;
+  }
+
+  // Ground transition across the single mountain ramp (RAMP_FOOT_X = 1760)
+  if (u.elevation === 'mountain' && targetElev === 'valley') {
+    if (u.x > RAMP_FOOT_X + 8) {
+      moveUnitTowardX(u, RAMP_FOOT_X - 4, speed, dt);
+    } else {
+      u.elevation = 'valley';
+      moveUnitTowardX(u, targetX, speed, dt);
+    }
+  } else {
+    // valley -> mountain: march to RAMP_FOOT_X first, then ascend!
+    if (Math.abs(u.x - RAMP_FOOT_X) > 14) {
+      moveUnitTowardX(u, RAMP_FOOT_X, speed, dt);
+    } else {
+      u.elevation = 'mountain';
+      moveUnitTowardX(u, Math.max(RAMP_FOOT_X + 20, targetX), speed, dt);
+    }
+  }
 }
 
 function maintainFlyingAltitude(u: CombatUnit, dt: number, diving: boolean): void {

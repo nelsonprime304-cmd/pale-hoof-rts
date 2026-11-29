@@ -1,8 +1,9 @@
 import { TOWER_SPECS } from '../core/constants';
+import { areFactionsHostile, canEngageElevation, getHostileBases } from '../core/diplomacy';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
 import { emitSound, spawnUnit } from '../core/state';
-import type { CombatUnit, MainBase, PlayableFaction, WorldState } from '../core/types';
+import type { CombatUnit, ElevationLayer, MainBase, PlayableFaction, WorldState } from '../core/types';
 import {
   addMyceliumAt,
   damageUnit,
@@ -13,10 +14,8 @@ import {
 } from './combat';
 
 /**
- * Updates all constructed Towers/Organic Structures and both Main Bases
- * (Bastión del Refugio & Corazón del Nido).
- * Includes real Siege targeting of enemy towers/bases, full-radius Pyre mycelium purge,
- * Pyre cauterization against Bloaters, and resistance-aware Spore Stalk clouds.
+ * Updates all constructed Towers/Organic Structures/Canterlot Legacy Landmarks and all Main Bases
+ * (Bastión del Refugio, Corazón del Nido, and Trono de la Aguja de Canterlot).
  */
 export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededRng): void {
   for (const node of state.buildNodes) {
@@ -31,25 +30,41 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
     const lvlMult = t.level === 2 ? 1.38 : 1.0;
 
     // Organic Infected structures regenerate on mycelium & spread creep!
-    if (t.faction === 'infected') {
+    if (t.faction === 'infected' && t.elevation === 'valley') {
       addMyceliumAt(state, t.x, (t.kind === 'spore_stalk' ? 0.042 : 0.016) * dt, 70);
       if (getMyceliumAt(state, t.x) > 0.25 && t.hp < t.maxHp) {
         t.hp = Math.min(t.maxHp, t.hp + (spec.isWall ? 5.5 : 2.5) * dt);
       }
     }
 
-    // Medbay / Brood Burrow healing & viral purging aura
+    // Canterlot Relic Vault passively auto-repairs sibling Mountain Legacy structures!
+    if (t.kind === 'relic_vault') {
+      for (const otherNode of state.buildNodes) {
+        const ot = otherNode.tower;
+        if (ot && ot.id !== t.id && ot.faction === 'canterlot' && ot.elevation === 'mountain' && ot.hp < ot.maxHp) {
+          ot.hp = Math.min(ot.maxHp, ot.hp + 12 * lvlMult * dt);
+        }
+      }
+    }
+
+    // Medbay / Brood Burrow / Relic Vault healing & viral purging aura
     if (spec.healRate || spec.purgeRate) {
       t.auraTimer -= dt;
       if (t.auraTimer <= 0) {
         t.auraTimer = 0.75;
         for (const u of state.units) {
           if (u.hp <= 0 || u.faction !== t.faction) continue;
+          if (u.elevation !== t.elevation && Math.abs(u.x - t.x) > 90) continue;
           if (Math.abs(u.x - t.x) <= spec.attackRange) {
             if (spec.healRate && u.hp < u.maxHp) {
               u.hp = Math.min(u.maxHp, u.hp + spec.healRate * 0.75 * lvlMult);
             }
-            if (spec.purgeRate && u.faction === 'healthy' && u.viralLoad > 0 && u.state !== 'mutating') {
+            if (
+              spec.purgeRate &&
+              (u.faction === 'healthy' || u.faction === 'canterlot') &&
+              u.viralLoad > 0 &&
+              u.state !== 'mutating'
+            ) {
               u.viralLoad = Math.max(0, u.viralLoad - spec.purgeRate * 0.75 * lvlMult);
             }
           }
@@ -57,11 +72,13 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
       }
     }
 
-    // Pyre Beacon auto-incinerates nearby corpses & pushes back mycelium across its FULL radius!
+    // Pyre Beacon / Desert Obelisk auto-incinerates nearby corpses & pushes back mycelium!
     if (spec.incinerateRadius) {
-      addMyceliumAt(state, t.x, -0.028 * dt, spec.incinerateRadius);
+      if (t.elevation === 'valley') {
+        addMyceliumAt(state, t.x, -0.028 * dt, spec.incinerateRadius);
+      }
       for (const c of state.corpses) {
-        if (!c.incinerated && Math.abs(c.x - t.x) <= spec.incinerateRadius) {
+        if (!c.incinerated && c.elevation === t.elevation && Math.abs(c.x - t.x) <= spec.incinerateRadius) {
           c.incinerated = true;
           c.burnedTimer = 2.4;
           state.stats.corpsesIncinerated += 1;
@@ -70,13 +87,14 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
       }
     }
 
-    // Spore Stalk releases toxic viral mist affecting ground Healthy units (respects viral resistance!)
+    // Spore Stalk releases toxic viral mist affecting hostile ground units (respects viral resistance!)
     if (spec.sporeRadius) {
       if (rng.chance(0.28)) {
         spawnParticle(state, {
           x: t.x + rng.range(-16, 16),
           y: rng.range(18, 38),
           z: 0.4,
+          elevation: t.elevation,
           vx: rng.range(-18, 18),
           vy: rng.range(8, 22),
           size: 2,
@@ -88,10 +106,11 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
         });
       }
       for (const u of state.units) {
-        if (u.hp <= 0 || u.faction !== 'healthy' || u.state === 'mutating') continue;
-        if (u.altitude > 34) continue;
+        if (u.hp <= 0 || !areFactionsHostile(state, 'infected', u.faction) || u.state === 'mutating') continue;
+        if (u.elevation !== t.elevation || u.altitude > 34) continue;
         if (Math.abs(u.x - t.x) <= spec.sporeRadius) {
-          u.viralLoad = Math.min(100, u.viralLoad + 2.2 * getViralResistance(u) * lvlMult * dt);
+          const cap = u.faction === 'canterlot' ? 28 : 100;
+          u.viralLoad = Math.min(cap, u.viralLoad + 2.2 * getViralResistance(u) * lvlMult * dt);
         }
       }
     }
@@ -104,8 +123,9 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
         const infCount = state.units.filter((u) => u.faction === 'infected' && u.hp > 0).length;
         if (infCount < state.infectedEco.populationCap) {
           spawnUnit(state, spec.spawnKind, t.x - 10, rng, {
-            alerted: state.isNight || t.x < 2450,
-            stance: state.isNight || t.x < 2450 ? 'advance' : 'hold',
+            elevation: t.elevation,
+            alerted: state.isNight || t.x < state.biomeDesiertoEnd + 50,
+            stance: state.isNight || t.x < state.biomeDesiertoEnd + 50 ? 'advance' : 'hold',
           });
           emitSound(state, 'build_flesh', t.x, 0.45);
         }
@@ -114,12 +134,20 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
 
     // Offensive firing logic (Siege towers can also target enemy towers & main bases!)
     if (spec.attackDamage > 0 && t.attackTimer <= 0) {
-      const targetUnit = findTowerUnitTarget(state, t.x, t.faction, spec.attackRange, spec.canHitAir);
+      const targetUnit = findTowerUnitTarget(
+        state,
+        t.x,
+        t.elevation,
+        t.faction,
+        spec.attackRange,
+        spec.canHitAir,
+        Boolean(spec.isWall),
+      );
       let aimX: number | null = targetUnit ? targetUnit.x : null;
       let aimY: number = targetUnit ? targetUnit.altitude + 12 : 16;
 
       if (aimX === null && spec.isSiege) {
-        aimX = findSiegeStructureTargetX(state, t.x, t.faction, spec.attackRange);
+        aimX = findSiegeStructureTargetX(state, t.x, t.elevation, t.faction, spec.attackRange);
         aimY = 14;
       }
 
@@ -128,7 +156,9 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
         const dmg = spec.attackDamage * lvlMult;
 
         if (spec.isWall && targetUnit) {
-          damageUnit(state, targetUnit, dmg, 4, spec.viralInflict ?? 0, t.faction, rng);
+          damageUnit(state, targetUnit, dmg, t.faction === 'canterlot' ? 8 : 4, spec.viralInflict ?? 0, t.faction, rng, undefined, {
+            cauterize: t.faction === 'canterlot',
+          });
         } else if (spec.isSiege) {
           const dx = aimX - t.x;
           const flightTime = Math.max(0.75, Math.min(1.5, Math.abs(dx) / 210));
@@ -138,10 +168,11 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
           const vy = (0 - startY + 0.5 * gravity * flightTime * flightTime) / flightTime;
           spawnProjectile(state, {
             faction: t.faction,
-            kind: t.faction === 'healthy' ? 'mortar' : 'spore_pod',
+            kind: t.faction === 'infected' ? 'spore_pod' : 'mortar',
             x: t.x,
             y: startY,
             z: 0.42,
+            elevation: t.elevation,
             vx,
             vy,
             gravity,
@@ -155,44 +186,58 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
             canHitAir: false,
             life: flightTime + 0.35,
             maxLife: flightTime + 0.35,
-            color: t.faction === 'healthy' ? PAL.tallowBright : PAL.bileLight,
+            color: t.faction === 'infected' ? PAL.bileLight : PAL.tallowBright,
           });
-          emitSound(state, t.faction === 'healthy' ? 'mortar_boom' : 'pustule_burst', t.x, 0.72);
+          emitSound(state, t.faction === 'infected' ? 'pustule_burst' : 'mortar_boom', t.x, 0.72);
         } else if (targetUnit) {
           const dx = aimX - t.x;
           const dy = aimY - 42;
           const dist = Math.max(1, Math.hypot(dx, dy));
-          const spd = t.faction === 'healthy' ? 320 : 230;
+          const isCanterlotLance = t.kind === 'solar_obelisk' || t.kind === 'desert_obelisk';
           const isPyre = t.kind === 'pyre_beacon';
+          const spd = isCanterlotLance ? 420 : t.faction === 'healthy' ? 320 : 230;
           spawnProjectile(state, {
             faction: t.faction,
-            kind: isPyre ? 'beam' : t.faction === 'healthy' ? 'bolt' : 'bile',
+            kind: isCanterlotLance
+              ? 'gold_lance'
+              : isPyre
+                ? 'beam'
+                : t.faction === 'healthy'
+                  ? 'bolt'
+                  : 'bile',
             x: t.x,
-            y: 42,
+            y: 44,
             z: 0.4,
+            elevation: targetUnit.elevation, // Obelisks on the summit fire downward cleanly onto valley threats too!
             vx: (dx / dist) * spd,
-            vy: (dy / dist) * spd + (t.faction === 'infected' ? 24 : 4),
-            gravity: isPyre ? 0 : t.faction === 'infected' ? 75 : 15,
+            vy: (dy / dist) * spd + (t.faction === 'infected' ? 24 : isCanterlotLance ? 0 : 4),
+            gravity: isCanterlotLance || isPyre ? 0 : t.faction === 'infected' ? 75 : 15,
             targetX: aimX,
             targetY: aimY,
             targetId: targetUnit.id,
             damage: dmg,
-            armorPen: isPyre ? 10 : 5,
+            armorPen: isCanterlotLance ? 14 : isPyre ? 10 : 5,
             viralInflict: spec.viralInflict ?? 0,
             splashRadius: 0,
             canHitAir: spec.canHitAir,
             life: 1.6,
             maxLife: 1.6,
-            color: isPyre
-              ? PAL.tallowBright
-              : t.faction === 'healthy'
-                ? PAL.parchment
-                : PAL.bileLight,
-            cauterize: isPyre,
+            color: isCanterlotLance
+              ? PAL.goldBright
+              : isPyre
+                ? PAL.tallowBright
+                : t.faction === 'healthy'
+                  ? PAL.parchment
+                  : PAL.bileLight,
+            cauterize: isPyre || isCanterlotLance,
           });
           emitSound(
             state,
-            isPyre ? 'beam_purge' : t.faction === 'healthy' ? 'crossbow' : 'pustule_burst',
+            isCanterlotLance || isPyre
+              ? 'beam_purge'
+              : t.faction === 'healthy'
+                ? 'crossbow'
+                : 'pustule_burst',
             t.x,
             0.55,
           );
@@ -203,6 +248,9 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
 
   updateMainBaseDefense(state, state.healthyBase, dt, rng);
   updateMainBaseDefense(state, state.infectedBase, dt, rng);
+  if (state.canterlotBase) {
+    updateMainBaseDefense(state, state.canterlotBase, dt, rng);
+  }
 }
 
 function updateMainBaseDefense(
@@ -215,53 +263,66 @@ function updateMainBaseDefense(
   if (base.attackTimer > 0) base.attackTimer = Math.max(0, base.attackTimer - dt);
   if (base.hp <= 0 || base.attackTimer > 0) return;
 
-  const target = findTowerUnitTarget(state, base.x, base.faction, 290, true);
+  const range = base.faction === 'canterlot' ? 350 : 290;
+  const target = findTowerUnitTarget(state, base.x, base.elevation, base.faction, range, true, false);
   if (!target) return;
 
-  base.attackTimer = 0.68;
+  const isCanterlot = base.faction === 'canterlot';
+  base.attackTimer = isCanterlot ? 0.72 : 0.68;
   const dx = target.x - base.x;
   const dy = target.altitude + 12 - 58;
   const dist = Math.max(1, Math.hypot(dx, dy));
-  const spd = base.faction === 'healthy' ? 350 : 255;
+  const spd = isCanterlot ? 430 : base.faction === 'healthy' ? 350 : 255;
 
   spawnProjectile(state, {
     faction: base.faction,
-    kind: base.faction === 'healthy' ? 'bolt' : 'bile',
+    kind: isCanterlot ? 'gold_lance' : base.faction === 'healthy' ? 'bolt' : 'bile',
     x: base.x + (base.faction === 'healthy' ? 18 : -18),
     y: 58,
     z: 0.42,
+    elevation: target.elevation,
     vx: (dx / dist) * spd,
     vy: (dy / dist) * spd + (base.faction === 'infected' ? 18 : 0),
-    gravity: base.faction === 'infected' ? 60 : 8,
+    gravity: base.faction === 'infected' ? 60 : isCanterlot ? 0 : 8,
     targetX: target.x,
     targetY: target.altitude + 12,
     targetId: target.id,
-    damage: 46,
-    armorPen: 12,
+    damage: isCanterlot ? 64 : 46,
+    armorPen: isCanterlot ? 16 : 12,
     viralInflict: base.faction === 'infected' ? 12 : 0,
     splashRadius: 0,
     canHitAir: true,
     life: 1.5,
     maxLife: 1.5,
-    color: base.faction === 'healthy' ? PAL.tallowPale : PAL.bileLight,
+    color: isCanterlot ? PAL.goldBright : base.faction === 'healthy' ? PAL.tallowPale : PAL.bileLight,
+    cauterize: isCanterlot,
   });
-  emitSound(state, base.faction === 'healthy' ? 'crossbow' : 'pustule_burst', base.x, 0.55);
+  emitSound(
+    state,
+    isCanterlot ? 'beam_purge' : base.faction === 'healthy' ? 'crossbow' : 'pustule_burst',
+    base.x,
+    0.55,
+  );
   void rng;
 }
 
 function findTowerUnitTarget(
   state: WorldState,
   x: number,
+  elevation: ElevationLayer,
   faction: PlayableFaction,
   range: number,
   canHitAir: boolean,
+  isWall: boolean,
 ): CombatUnit | null {
-  const enemyFaction = faction === 'healthy' ? 'infected' : 'healthy';
   let best: CombatUnit | null = null;
   let bestDist = range + 1;
   for (const u of state.units) {
-    if (u.hp <= 0 || u.faction !== enemyFaction) continue;
+    if (u.hp <= 0 || !areFactionsHostile(state, faction, u.faction)) continue;
     if (!canHitAir && u.altitude > 24) continue;
+    if (!canEngageElevation(elevation, x, u.elevation, u.x, !isWall && (elevation === 'mountain' || canHitAir))) {
+      continue;
+    }
     const d = Math.abs(u.x - x);
     if (d < bestDist) {
       bestDist = d;
@@ -274,14 +335,14 @@ function findTowerUnitTarget(
 function findSiegeStructureTargetX(
   state: WorldState,
   x: number,
+  elevation: ElevationLayer,
   faction: PlayableFaction,
   range: number,
 ): number | null {
-  const enemyFaction = faction === 'healthy' ? 'infected' : 'healthy';
   let bestX: number | null = null;
   let bestDist = range + 28;
   for (const n of state.buildNodes) {
-    if (n.tower && n.tower.faction === enemyFaction) {
+    if (n.tower && n.tower.elevation === elevation && areFactionsHostile(state, faction, n.tower.faction)) {
       const d = Math.abs(n.x - x);
       if (d < bestDist) {
         bestDist = d;
@@ -289,9 +350,11 @@ function findSiegeStructureTargetX(
       }
     }
   }
-  const enemyBase = faction === 'healthy' ? state.infectedBase : state.healthyBase;
-  if (Math.abs(enemyBase.x - x) < bestDist + 32) {
-    bestX = enemyBase.x;
+  for (const enemyBase of getHostileBases(state, faction)) {
+    if (enemyBase.elevation === elevation && Math.abs(enemyBase.x - x) < bestDist + 32) {
+      bestDist = Math.abs(enemyBase.x - x);
+      bestX = enemyBase.x;
+    }
   }
   return bestX;
 }

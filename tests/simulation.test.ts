@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { BIOME_REFUGIO_END, BUNKER_X, getBiomeAt } from '../src/core/constants';
+import {
+  BIOME_REFUGIO_END,
+  BUNKER_X,
+  CANTERLOT_WORLD_WIDTH,
+  RAMP_FOOT_X,
+  getBiomeAt,
+} from '../src/core/constants';
+import { areFactionsHostile } from '../src/core/diplomacy';
 import { SeededRng } from '../src/core/rng';
 import { createInitialWorldState, spawnUnit } from '../src/core/state';
 import {
+  canConstructTower,
+  changeCanterlotDiplomacy,
   constructTower,
   issueRightClickOrder,
   trainUnit,
@@ -10,6 +19,7 @@ import {
   triggerHeroSkill,
   upgradeTower,
 } from '../src/sim/commands';
+import { damageUnit } from '../src/sim/combat';
 import { executeQuarantineSacrifice } from '../src/sim/contagion';
 import { stepSimulation } from '../src/sim/simulation';
 
@@ -428,5 +438,220 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     advanceSeconds(state, rng, 0.2);
     expect(state.amberSurgeVeinId).not.toBeNull();
     expect(state.amberSurgeTimer).toBeGreaterThan(20);
+  });
+
+  it('repopulates killed Amber Scorpions naturally via per-species Desert ecological quotas', () => {
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      seed: 1717,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+
+    // Wipe out all Amber Scorpions while keeping Beetles & Vultures alive (the exact v0.1 bug scenario!)
+    const initialBeetles = state.fauna.filter((f) => f.kind === 'ash_beetle').length;
+    const initialVultures = state.fauna.filter((f) => f.kind === 'carrion_vulture').length;
+    state.fauna = state.fauna.filter((f) => f.kind !== 'amber_scorpion');
+    expect(state.fauna.filter((f) => f.kind === 'amber_scorpion').length).toBe(0);
+    expect(initialBeetles + initialVultures).toBeGreaterThanOrEqual(6);
+
+    // Advance 52 seconds -> ecological respawn timer naturally repopulates quiet desert scorpion burrows!
+    advanceSeconds(state, rng, 52);
+    const respawnedScorps = state.fauna.filter((f) => f.kind === 'amber_scorpion');
+    expect(respawnedScorps.length).toBeGreaterThanOrEqual(2);
+    for (const s of respawnedScorps) {
+      expect(s.x).toBeGreaterThan(state.biomeRefugioEnd);
+      expect(s.x).toBeLessThan(state.biomeDesiertoEnd);
+    }
+  });
+
+  it('initializes the 3-way Peñón de Canterlot map (4400px) with elevated Day-0 legacy landmarks, 2 buried Desert Relics, and 9-cap elite roster', () => {
+    const state = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 2020,
+    });
+
+    expect(state.mapPreset).toBe('canterlot_3way');
+    expect(state.worldWidth).toBe(CANTERLOT_WORLD_WIDTH);
+    expect(state.canterlotBase).not.toBeNull();
+    expect(state.canterlotBase!.elevation).toBe('mountain');
+    expect(state.canterlotEco.populationCap).toBe(9);
+    expect(state.diplomacy.canterlotRefugioStance).toBe('neutral');
+
+    const mountainNodes = state.buildNodes.filter((n) => n.elevation === 'mountain');
+    expect(mountainNodes.length).toBe(3);
+    expect(mountainNodes.every((n) => n.tower !== null && n.tower.faction === 'canterlot')).toBe(true);
+
+    const desertRelics = state.buildNodes.filter((n) => n.isDesertRelic);
+    expect(desertRelics.length).toBe(2);
+    expect(desertRelics.every((n) => n.tower === null && n.legacyKind === 'desert_obelisk')).toBe(true);
+
+    const elites = state.units.filter((u) => u.faction === 'canterlot');
+    expect(elites.length).toBe(4);
+    expect(elites.every((u) => u.elevation === 'mountain')).toBe(true);
+  });
+
+  it('enforces strict Canterlot Inherited Legacy Infrastructure (forbids arbitrary valley builds, allows Mountain restoration & Desert Relic awakening)', () => {
+    const state = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 2121,
+    });
+    const rng = new SeededRng(state.seed);
+    state.canterlotEco.primary = 800;
+    state.canterlotEco.secondary = 300;
+    state.healthyEco.primary = 800;
+    state.healthyEco.secondary = 300;
+
+    // 1. Canterlot CANNOT build on arbitrary valley nodes
+    const regularValleyNode = state.buildNodes.find(
+      (n) => n.elevation === 'valley' && !n.legacyKind && !n.tower,
+    )!;
+    expect(canConstructTower(state, 'canterlot', regularValleyNode.id, 'solar_obelisk').ok).toBe(false);
+    expect(constructTower(state, 'canterlot', regularValleyNode.id, 'solar_obelisk')).toBe(false);
+
+    // 2. Desert Relic CANNOT be awakened without a valley Canterlot unit within 240px
+    const relicNode = state.buildNodes.find((n) => n.isDesertRelic)!;
+    expect(canConstructTower(state, 'canterlot', relicNode.id, 'desert_obelisk').ok).toBe(false);
+
+    // Healthy ALSO cannot build on Canterlot Desert Relics
+    spawnUnit(state, 'guard', relicNode.x - 20, rng, { elevation: 'valley', stance: 'hold' });
+    expect(canConstructTower(state, 'healthy', relicNode.id, 'watchtower').ok).toBe(false);
+
+    // 3. Once a Canterlot elite descends near the Desert Relic, it CAN be awakened!
+    spawnUnit(state, 'solar_halberdier', relicNode.x + 30, rng, { elevation: 'valley', stance: 'hold' });
+    expect(constructTower(state, 'canterlot', relicNode.id, 'desert_obelisk')).toBe(true);
+    expect(relicNode.tower?.kind).toBe('desert_obelisk');
+    expect(state.stats.relicsAwakened).toBe(1);
+
+    // 4. Destroyed Day-0 Mountain landmark CAN be restored ONLY to its original legacyKind!
+    const gateNode = state.buildNodes.find((n) => n.legacyKind === 'canterlot_gate')!;
+    gateNode.tower = null;
+    expect(canConstructTower(state, 'canterlot', gateNode.id, 'solar_obelisk').ok).toBe(false);
+    expect(constructTower(state, 'canterlot', gateNode.id, 'canterlot_gate')).toBe(true);
+    expect(state.buildNodes.find((n) => n.id === gateNode.id)?.tower?.kind).toBe('canterlot_gate');
+  });
+
+  it('routes ground Canterlot elites down the single stone Mountain Ramp (RAMP_FOOT_X) while flyers cross directly', () => {
+    const state = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 2222,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+
+    const halberd = spawnUnit(state, 'solar_halberdier', 2080, rng, {
+      elevation: 'mountain',
+      stance: 'hold',
+    });
+    halberd.selected = true;
+
+    // Order ground elite to valley east of mountain (x = 2650, valley): MUST route WEST to RAMP_FOOT_X (1760) first!
+    issueRightClickOrder(state, 'canterlot', 2650, null, 'valley');
+    advanceSeconds(state, rng, 2.0);
+    expect(halberd.x).toBeLessThan(2050); // Heading west toward the single ramp!
+
+    // Let it finish descending the ramp into the valley
+    let transitionedNearRamp = false;
+    for (let i = 0; i < 300; i++) {
+      const prevElev = halberd.elevation;
+      stepSimulation(state, 1 / 30, rng);
+      if (prevElev === 'mountain' && halberd.elevation === 'valley') {
+        expect(Math.abs(halberd.x - RAMP_FOOT_X)).toBeLessThanOrEqual(45);
+        transitionedNearRamp = true;
+        break;
+      }
+    }
+    expect(transitionedNearRamp).toBe(true);
+    expect(halberd.elevation).toBe('valley');
+  });
+
+  it('evolves Canterlot <-> Refugio diplomacy organically (Neutral -> Hostile on clash, Neutral -> Truce on purging Plague near Refugio) plus manual override', () => {
+    // 1. Clash turns Neutral -> Hostile
+    const stateA = createInitialWorldState({
+      mode: 'spectator',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 2323,
+    });
+    const rngA = new SeededRng(stateA.seed);
+    expect(stateA.diplomacy.canterlotRefugioStance).toBe('neutral');
+    expect(areFactionsHostile(stateA, 'healthy', 'canterlot')).toBe(false);
+
+    const elite = spawnUnit(stateA, 'solar_halberdier', 1650, rngA, { elevation: 'valley', stance: 'hold' });
+    const guard = spawnUnit(stateA, 'guard', 1620, rngA, { elevation: 'valley', stance: 'hold' });
+    // Repeated friendly fire/aggression drops trust past -30 -> Hostile!
+    for (let i = 0; i < 3; i++) {
+      damageUnit(stateA, elite, 20, 4, 0, 'healthy', rngA, guard);
+    }
+    expect(stateA.diplomacy.canterlotRefugioStance).toBe('hostile');
+    expect(areFactionsHostile(stateA, 'healthy', 'canterlot')).toBe(true);
+
+    // 2. Purging Infected near Refugio elevates Neutral -> Truce!
+    const stateB = createInitialWorldState({
+      mode: 'spectator',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 2424,
+    });
+    const rngB = new SeededRng(stateB.seed);
+    const protector = spawnUnit(stateB, 'solar_halberdier', stateB.biomeRefugioEnd + 60, rngB, {
+      elevation: 'valley',
+      stance: 'hold',
+    });
+    for (let k = 0; k < 8; k++) {
+      const pest = spawnUnit(stateB, 'erratic', stateB.biomeRefugioEnd + 85, rngB, {
+        elevation: 'valley',
+        alerted: true,
+        stance: 'hold',
+      });
+      damageUnit(stateB, pest, 500, 20, 0, 'canterlot', rngB, protector);
+    }
+    expect(stateB.diplomacy.canterlotRefugioTrust).toBeGreaterThanOrEqual(45);
+    expect(stateB.diplomacy.canterlotRefugioStance).toBe('truce');
+    expect(areFactionsHostile(stateB, 'healthy', 'canterlot')).toBe(false);
+
+    // 3. Manual player override toggles stance cleanly
+    expect(changeCanterlotDiplomacy(stateB, 'hostile')).toBe(true);
+    expect(stateB.diplomacy.canterlotRefugioStance).toBe('hostile');
+    expect(areFactionsHostile(stateB, 'healthy', 'canterlot')).toBe(true);
+  });
+
+  it('runs a full 120-second 3-way Peñón de Canterlot Spectator match cleanly with all 3 factions active and zero NaN', () => {
+    const state = createInitialWorldState({
+      mode: 'spectator',
+      scenario: 'blood_moon_siege',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 2525,
+    });
+    const rng = new SeededRng(state.seed);
+
+    advanceSeconds(state, rng, 120);
+
+    expect(Number.isFinite(state.healthyBase.hp)).toBe(true);
+    expect(Number.isFinite(state.infectedBase.hp)).toBe(true);
+    expect(Number.isFinite(state.canterlotBase!.hp)).toBe(true);
+    expect(state.stats.healthyTrained).toBeGreaterThan(4);
+    expect(state.stats.infectedSpawned).toBeGreaterThan(4);
+    expect(state.stats.canterlotTrained).toBeGreaterThanOrEqual(1);
+    const canterlotPop = state.units.filter((u) => u.faction === 'canterlot' && u.hp > 0).length;
+    expect(canterlotPop).toBeLessThanOrEqual(state.canterlotEco.populationCap);
+    for (const u of state.units) {
+      expect(Number.isFinite(u.x)).toBe(true);
+      expect(Number.isFinite(u.hp)).toBe(true);
+    }
   });
 });

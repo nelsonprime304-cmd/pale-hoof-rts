@@ -1,7 +1,17 @@
 import {
   AIR_CRUISE_ALT,
+  BIOME_DESIERTO_END,
+  BIOME_REFUGIO_END,
   BUILD_NODE_LAYOUT,
   BUNKER_X,
+  CANTERLOT_BUILD_NODE_LAYOUT,
+  CANTERLOT_COAT_PRESETS,
+  CANTERLOT_DESIERTO_END,
+  CANTERLOT_INFECTED_BASE_X,
+  CANTERLOT_MINERAL_VEIN_LAYOUT,
+  CANTERLOT_NAMES,
+  CANTERLOT_REFUGIO_END,
+  CANTERLOT_WORLD_WIDTH,
   DIFFICULTY_MODS,
   HEALTHY_BASE_X,
   HEALTHY_COAT_PRESETS,
@@ -10,12 +20,13 @@ import {
   INFECTED_COAT_PRESETS,
   INFECTED_NAMES,
   MINERAL_VEIN_LAYOUT,
-  MYCELIUM_SEGMENTS,
+  MOUNTAIN_BASE_X,
   MYCELIUM_SEG_WIDTH,
   NEST_BONK_WALL_XS,
   SCENARIO_CONFIGS,
   TOWER_SPECS,
   UNIT_SPECS,
+  WORLD_WIDTH,
 } from './constants';
 import { PAL } from './palette';
 import { SeededRng } from './rng';
@@ -27,7 +38,9 @@ import type {
   CombatUnit,
   DesertFauna,
   DifficultyId,
+  ElevationLayer,
   GameMode,
+  MapPreset,
   MineralVein,
   PlayableFaction,
   PonyTribe,
@@ -102,6 +115,7 @@ export function spawnUnit(
   rng: SeededRng,
   opts?: {
     z?: number;
+    elevation?: ElevationLayer;
     alerted?: boolean;
     stance?: CombatUnit['stance'];
     name?: string;
@@ -111,13 +125,20 @@ export function spawnUnit(
   const preset =
     spec.faction === 'healthy'
       ? rng.pick(HEALTHY_COAT_PRESETS)
-      : rng.pick(INFECTED_COAT_PRESETS);
+      : spec.faction === 'canterlot'
+        ? rng.pick(CANTERLOT_COAT_PRESETS)
+        : rng.pick(INFECTED_COAT_PRESETS);
 
-  // Heroes get iconic tailored gothic palettes
+  // Heroes & iconic elite units get tailored gothic palettes
   let coat: string = preset.coat;
   let dark: string = preset.dark;
   let mane: string = preset.mane;
-  let eye: string = spec.faction === 'healthy' ? PAL.tallowPale : PAL.bloodBright;
+  let eye: string =
+    spec.faction === 'healthy'
+      ? PAL.tallowPale
+      : spec.faction === 'canterlot'
+        ? PAL.goldPale
+        : PAL.bloodBright;
 
   if (kind === 'hero_dawn') {
     coat = PAL.coatSlate;
@@ -139,6 +160,16 @@ export function spawnUnit(
     dark = PAL.bloodDry;
     mane = PAL.boneShadow;
     eye = PAL.bloodBright;
+  } else if (kind === 'spire_commander') {
+    coat = PAL.marbleLight;
+    dark = PAL.marbleMid;
+    mane = PAL.royalCrimson;
+    eye = PAL.goldPale;
+  } else if (kind === 'marble_sentinel') {
+    coat = PAL.marbleMid;
+    dark = PAL.marbleDark;
+    mane = PAL.goldMid;
+    eye = PAL.goldBright;
   }
 
   const name =
@@ -147,11 +178,15 @@ export function spawnUnit(
       ? spec.name
       : spec.faction === 'healthy'
         ? rng.pick(HEALTHY_NAMES)
-        : rng.pick(INFECTED_NAMES));
+        : spec.faction === 'canterlot'
+          ? rng.pick(CANTERLOT_NAMES)
+          : rng.pick(INFECTED_NAMES));
 
   const z = opts?.z ?? rng.range(0.16, 0.86);
-  const startInNestIdle = spec.faction === 'infected' && x > 2500 && !opts?.alerted;
+  const nestShift = state.worldWidth - WORLD_WIDTH;
+  const startInNestIdle = spec.faction === 'infected' && x > 2500 + nestShift && !opts?.alerted;
   const stance = opts?.stance ?? (spec.canMine ? 'harvest' : 'advance');
+  const elevation: ElevationLayer = opts?.elevation ?? 'valley';
 
   const unit: CombatUnit = {
     id: allocateId(state),
@@ -186,14 +221,14 @@ export function spawnUnit(
     carryOre: 0,
     carryMax: 24,
     targetVeinId: null,
-    bonkWallX: startInNestIdle ? rng.pick(NEST_BONK_WALL_XS) : null,
+    bonkWallX: startInNestIdle ? rng.pick(NEST_BONK_WALL_XS) + nestShift : null,
     bonkCooldown: rng.range(0.5, 2.5),
     coatColor: coat,
     coatDark: dark,
     maneColor: mane,
     eyeColor: eye,
     kills: 0,
-    alerted: opts?.alerted ?? spec.faction === 'healthy',
+    alerted: opts?.alerted ?? spec.faction !== 'infected',
     diveState: 'cruising',
     speechGlyph: null,
     speechTimer: 0,
@@ -203,11 +238,15 @@ export function spawnUnit(
     facingLockTimer: 0,
     veteranRank: 0,
     heroSkillCooldown: 0,
+    elevation,
+    hasteTimer: 0,
   };
 
   state.units.push(unit);
   if (spec.faction === 'healthy') {
     state.stats.healthyTrained += 1;
+  } else if (spec.faction === 'canterlot') {
+    state.stats.canterlotTrained += 1;
   } else {
     state.stats.infectedSpawned += 1;
   }
@@ -218,6 +257,7 @@ export function buildTowerOnNode(
   state: WorldState,
   node: BuildNode,
   kind: TowerKind,
+  silent = false,
 ): boolean {
   if (node.tower) return false;
   const spec = TOWER_SPECS[kind];
@@ -227,6 +267,7 @@ export function buildTowerOnNode(
     kind,
     faction: spec.faction,
     x: node.x,
+    elevation: node.elevation,
     hp: spec.maxHp,
     maxHp: spec.maxHp,
     level: 1,
@@ -236,12 +277,23 @@ export function buildTowerOnNode(
     hitFlash: 0,
     animTime: 0,
   };
-  state.stats.towersBuilt += 1;
-  emitSound(state, spec.faction === 'healthy' ? 'build_wood' : 'build_flesh', node.x, 0.9);
+  if (!silent) {
+    state.stats.towersBuilt += 1;
+    emitSound(
+      state,
+      spec.faction === 'canterlot'
+        ? 'canterlot_chime'
+        : spec.faction === 'healthy'
+          ? 'build_wood'
+          : 'build_flesh',
+      node.x,
+      0.9,
+    );
+  }
   return true;
 }
 
-function createInitialProps(rng: SeededRng): BackgroundProp[] {
+function createInitialProps(rng: SeededRng, nestShift: number): BackgroundProp[] {
   const props: BackgroundProp[] = [
     // Refugio living village props
     { kind: 'sanctuary_house', x: 325, z: 0.1, variant: 0, shakeTimer: 0 },
@@ -265,20 +317,27 @@ function createInitialProps(rng: SeededRng): BackgroundProp[] {
     { kind: 'desert_ribcage', x: 2125, z: 0.28, variant: 1, shakeTimer: 0 },
     { kind: 'ruined_wagon', x: 2365, z: 0.24, variant: 1, shakeTimer: 0 },
 
-    // Infected Biome gothic ruins & walls (where idle infected bonk their heads!)
-    { kind: 'flesh_arch', x: 2560, z: 0.16, variant: 0, shakeTimer: 0 },
-    { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[0], z: 0.24, variant: 0, shakeTimer: 0 },
-    { kind: 'hanging_cocoon', x: 2845, z: 0.2, variant: 0, shakeTimer: 0 },
-    { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[1], z: 0.22, variant: 1, shakeTimer: 0 },
-    { kind: 'bone_pile', x: 3015, z: 0.35, variant: 0, shakeTimer: 0 },
-    { kind: 'flesh_arch', x: 3085, z: 0.14, variant: 1, shakeTimer: 0 },
-    { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[2], z: 0.25, variant: 0, shakeTimer: 0 },
-    { kind: 'hanging_cocoon', x: 3200, z: 0.18, variant: 1, shakeTimer: 0 },
-    { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[3], z: 0.24, variant: 1, shakeTimer: 0 },
-    { kind: 'bone_pile', x: 3315, z: 0.34, variant: 1, shakeTimer: 0 },
+    // Infected Biome gothic ruins & walls (shifted right on 4400px 3-way map so idle erratics bonk real walls!)
+    { kind: 'flesh_arch', x: 2560 + nestShift, z: 0.16, variant: 0, shakeTimer: 0 },
+    { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[0] + nestShift, z: 0.24, variant: 0, shakeTimer: 0 },
+    { kind: 'hanging_cocoon', x: 2845 + nestShift, z: 0.2, variant: 0, shakeTimer: 0 },
+    { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[1] + nestShift, z: 0.22, variant: 1, shakeTimer: 0 },
+    { kind: 'bone_pile', x: 3015 + nestShift, z: 0.35, variant: 0, shakeTimer: 0 },
+    { kind: 'flesh_arch', x: 3085 + nestShift, z: 0.14, variant: 1, shakeTimer: 0 },
+    { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[2] + nestShift, z: 0.25, variant: 0, shakeTimer: 0 },
+    { kind: 'hanging_cocoon', x: 3200 + nestShift, z: 0.18, variant: 1, shakeTimer: 0 },
+    { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[3] + nestShift, z: 0.24, variant: 1, shakeTimer: 0 },
+    { kind: 'bone_pile', x: 3315 + nestShift, z: 0.34, variant: 1, shakeTimer: 0 },
   ];
 
-  // Add subtle jitter to variant seeds if desired
+  if (nestShift > 0) {
+    props.push(
+      { kind: 'desert_ribcage', x: 2630, z: 0.24, variant: 0, shakeTimer: 0 },
+      { kind: 'ruined_wagon', x: 2890, z: 0.26, variant: 0, shakeTimer: 0 },
+      { kind: 'desert_spire', x: 3060, z: 0.12, variant: 1, shakeTimer: 0 },
+    );
+  }
+
   for (const p of props) {
     if (rng.chance(0.01)) p.variant = p.variant ^ 1;
   }
@@ -287,6 +346,7 @@ function createInitialProps(rng: SeededRng): BackgroundProp[] {
 
 export function createInitialWorldState(options: {
   mode: GameMode;
+  mapPreset?: MapPreset;
   scenario: ScenarioId;
   difficulty: DifficultyId;
   seed?: number;
@@ -294,29 +354,46 @@ export function createInitialWorldState(options: {
   const seed = options.seed ?? ((Date.now() & 0xffffff) ^ 0x51a7c3);
   const rng = new SeededRng(seed);
   const sc = SCENARIO_CONFIGS[options.scenario];
+  const mapPreset: MapPreset =
+    options.mode === 'canterlot'
+      ? 'canterlot_3way'
+      : options.mapPreset ?? 'classic_2way';
+  const isThreeWay = mapPreset === 'canterlot_3way';
   const playerFaction: PlayableFaction | null =
     options.mode === 'spectator' ? null : options.mode;
 
-  // Initialize mycelium coverage: thick in Infected biome (x >= 2460), zero in Refugio & Desert
-  const myceliumGrid = new Array<number>(MYCELIUM_SEGMENTS).fill(0);
-  for (let i = 0; i < MYCELIUM_SEGMENTS; i++) {
+  const worldWidth = isThreeWay ? CANTERLOT_WORLD_WIDTH : WORLD_WIDTH;
+  const biomeRefugioEnd = isThreeWay ? CANTERLOT_REFUGIO_END : BIOME_REFUGIO_END;
+  const biomeDesiertoEnd = isThreeWay ? CANTERLOT_DESIERTO_END : BIOME_DESIERTO_END;
+  const infectedBaseX = isThreeWay ? CANTERLOT_INFECTED_BASE_X : INFECTED_BASE_X;
+  const nestShift = isThreeWay ? CANTERLOT_WORLD_WIDTH - WORLD_WIDTH : 0;
+
+  // Dynamic mycelium grid across full worldWidth
+  const mycCount = Math.ceil(worldWidth / MYCELIUM_SEG_WIDTH);
+  const myceliumGrid = new Array<number>(mycCount).fill(0);
+  for (let i = 0; i < mycCount; i++) {
     const segCenter = (i + 0.5) * MYCELIUM_SEG_WIDTH;
-    if (segCenter >= 2520) {
-      myceliumGrid[i] = Math.min(1, 0.55 + (segCenter - 2520) / 900);
-    } else if (segCenter >= 2420) {
+    if (segCenter >= biomeDesiertoEnd + 80) {
+      myceliumGrid[i] = Math.min(1, 0.55 + (segCenter - (biomeDesiertoEnd + 80)) / 900);
+    } else if (segCenter >= biomeDesiertoEnd - 20) {
       myceliumGrid[i] = 0.25;
     }
   }
 
-  const buildNodes: BuildNode[] = BUILD_NODE_LAYOUT.map((n, idx) => ({
+  const nodeLayout = isThreeWay ? CANTERLOT_BUILD_NODE_LAYOUT : BUILD_NODE_LAYOUT;
+  const buildNodes: BuildNode[] = nodeLayout.map((n, idx) => ({
     id: idx + 1,
     x: n.x,
     biome: n.biome,
+    elevation: n.elevation,
     label: n.label,
     tower: null,
+    legacyKind: n.legacyKind,
+    isDesertRelic: n.isDesertRelic,
   }));
 
-  const veins: MineralVein[] = MINERAL_VEIN_LAYOUT.map((v, idx) => ({
+  const veinLayout = isThreeWay ? CANTERLOT_MINERAL_VEIN_LAYOUT : MINERAL_VEIN_LAYOUT;
+  const veins: MineralVein[] = veinLayout.map((v, idx) => ({
     id: idx + 1,
     x: v.x,
     z: v.z,
@@ -338,14 +415,21 @@ export function createInitialWorldState(options: {
     hysteria_shriek: isOutbreak ? 62 : isSiege ? 28 : 16,
     burrow_eruption: isOutbreak ? 75 : isSiege ? 32 : 18,
     miasma_cloud: isOutbreak ? 56 : isSiege ? 24 : 14,
+    gate_seal: 0,
+    relic_barrage: isOutbreak ? 14 : 6,
+    spire_deploy: isOutbreak ? 10 : 4,
   };
 
   const state: WorldState = {
     seed,
     mode: options.mode,
+    mapPreset,
     playerFaction,
     scenario: options.scenario,
     difficulty: options.difficulty,
+    worldWidth,
+    biomeRefugioEnd,
+    biomeDesiertoEnd,
     time: 0,
     tick: 0,
     paused: false,
@@ -375,12 +459,20 @@ export function createInitialWorldState(options: {
       secondary: sc.infectedSecondary,
       primaryRate: 0,
       secondaryRate: 0,
-      populationCap: 32,
+      populationCap: isThreeWay ? 42 : 32,
+    },
+    canterlotEco: {
+      primary: sc.canterlotPrimary,
+      secondary: sc.canterlotSecondary,
+      primaryRate: 0,
+      secondaryRate: 0,
+      populationCap: 9,
     },
     healthyBase: {
       faction: 'healthy',
       name: 'Bastión del Refugio',
       x: HEALTHY_BASE_X,
+      elevation: 'valley',
       hp: 3700,
       maxHp: 3700,
       attackTimer: 0,
@@ -390,18 +482,37 @@ export function createInitialWorldState(options: {
     infectedBase: {
       faction: 'infected',
       name: 'Corazón del Nido',
-      x: INFECTED_BASE_X,
-      hp: 3700,
-      maxHp: 3700,
+      x: infectedBaseX,
+      elevation: 'valley',
+      hp: isThreeWay ? 4300 : 3700,
+      maxHp: isThreeWay ? 4300 : 3700,
       attackTimer: 0,
       hitFlash: 0,
       lightRadius: 68,
     },
+    canterlotBase: isThreeWay
+      ? {
+          faction: 'canterlot',
+          name: 'Trono de la Aguja (Canterlot)',
+          x: MOUNTAIN_BASE_X,
+          elevation: 'mountain',
+          hp: 4500,
+          maxHp: 4500,
+          attackTimer: 0,
+          hitFlash: 0,
+          lightRadius: 215,
+        }
+      : null,
     bunker: {
       x: BUNKER_X,
       doorOpen: 0,
       shelteredIds: [],
       alarmTimer: 0,
+    },
+    diplomacy: {
+      canterlotRefugioTrust: 0,
+      canterlotRefugioStance: 'neutral',
+      playerOverrideStance: null,
     },
 
     abilityCooldowns,
@@ -420,7 +531,7 @@ export function createInitialWorldState(options: {
     floatingTexts: [],
     beacons: [],
     zoneEffects: [],
-    props: createInitialProps(rng),
+    props: createInitialProps(rng, nestShift),
     combatVfx: [],
     threatAlerts: [],
 
@@ -429,9 +540,11 @@ export function createInitialWorldState(options: {
     amberSurgeTimer: 0,
     desertEventTimer: isOutbreak ? 78 : 42,
     desertEventToggle: 0,
+    faunaRespawnTimer: 12,
 
     healthyAiTimer: 3.5,
     infectedAiTimer: 4.5,
+    canterlotAiTimer: 4.0,
     ambientWaveTimer: isOutbreak ? 38 : isSiege ? 20 : 12,
     waveWarned: false,
     threatHornCooldown: 0,
@@ -443,8 +556,10 @@ export function createInitialWorldState(options: {
     stats: {
       healthyTrained: 0,
       infectedSpawned: 0,
+      canterlotTrained: 0,
       healthyLost: 0,
       infectedSlain: 0,
+      canterlotLost: 0,
       civiliansAlive: 12,
       civiliansLost: 0,
       liveMutations: 0,
@@ -454,6 +569,7 @@ export function createInitialWorldState(options: {
       biomassHarvested: 0,
       veinsCorrupted: 0,
       towersBuilt: 0,
+      relicsAwakened: 0,
       maxPhaseReached: sc.startPhase,
       caravansCaptured: 0,
     },
@@ -531,17 +647,31 @@ export function createInitialWorldState(options: {
   }
 
   // Populate Neutral Desert Fauna (beetles, amber scorpions guarding veins, circling vultures)
-  const faunaSpecs: Array<{ kind: DesertFauna['kind']; x: number; name: string }> = [
-    { kind: 'ash_beetle', x: 1290, name: 'Escarabajo de Ceniza' },
-    { kind: 'ash_beetle', x: 1640, name: 'Escarabajo de Ceniza' },
-    { kind: 'ash_beetle', x: 2150, name: 'Escarabajo de Ceniza' },
-    { kind: 'amber_scorpion', x: 1470, name: 'Escorpión de Ámbar' },
-    { kind: 'amber_scorpion', x: 1815, name: 'Escorpión de Ámbar' },
-    { kind: 'amber_scorpion', x: 2085, name: 'Escorpión de Ámbar' },
-    { kind: 'carrion_vulture', x: 1550, name: 'Buitre Carroñero' },
-    { kind: 'carrion_vulture', x: 1980, name: 'Buitre Carroñero' },
-    { kind: 'carrion_vulture', x: 2290, name: 'Buitre Carroñero' },
-  ];
+  const faunaSpecs: Array<{ kind: DesertFauna['kind']; x: number; name: string }> = isThreeWay
+    ? [
+        { kind: 'ash_beetle', x: 1320, name: 'Escarabajo de Ceniza' },
+        { kind: 'ash_beetle', x: 1710, name: 'Escarabajo de Ceniza' },
+        { kind: 'ash_beetle', x: 2320, name: 'Escarabajo de Ceniza' },
+        { kind: 'ash_beetle', x: 2860, name: 'Escarabajo de Ceniza' },
+        { kind: 'amber_scorpion', x: 1470, name: 'Escorpión de Ámbar' },
+        { kind: 'amber_scorpion', x: 1995, name: 'Escorpión de Ámbar' },
+        { kind: 'amber_scorpion', x: 2475, name: 'Escorpión de Ámbar' },
+        { kind: 'amber_scorpion', x: 2910, name: 'Escorpión de Ámbar' },
+        { kind: 'carrion_vulture', x: 1580, name: 'Buitre Carroñero' },
+        { kind: 'carrion_vulture', x: 2200, name: 'Buitre Carroñero' },
+        { kind: 'carrion_vulture', x: 2780, name: 'Buitre Carroñero' },
+      ]
+    : [
+        { kind: 'ash_beetle', x: 1290, name: 'Escarabajo de Ceniza' },
+        { kind: 'ash_beetle', x: 1640, name: 'Escarabajo de Ceniza' },
+        { kind: 'ash_beetle', x: 2150, name: 'Escarabajo de Ceniza' },
+        { kind: 'amber_scorpion', x: 1470, name: 'Escorpión de Ámbar' },
+        { kind: 'amber_scorpion', x: 1815, name: 'Escorpión de Ámbar' },
+        { kind: 'amber_scorpion', x: 2085, name: 'Escorpión de Ámbar' },
+        { kind: 'carrion_vulture', x: 1550, name: 'Buitre Carroñero' },
+        { kind: 'carrion_vulture', x: 1980, name: 'Buitre Carroñero' },
+        { kind: 'carrion_vulture', x: 2290, name: 'Buitre Carroñero' },
+      ];
 
   for (const fs of faunaSpecs) {
     const isVulture = fs.kind === 'carrion_vulture';
@@ -549,7 +679,7 @@ export function createInitialWorldState(options: {
     const fz = rng.range(0.18, 0.82);
     const startFacing: 1 | -1 = rng.chance(0.5) ? 1 : -1;
     const initTargetX = isVulture
-      ? Math.max(1220, Math.min(2380, fs.x + startFacing * rng.range(240, 420)))
+      ? Math.max(biomeRefugioEnd + 60, Math.min(biomeDesiertoEnd - 60, fs.x + startFacing * rng.range(240, 420)))
       : fs.x;
     state.fauna.push({
       id: allocateId(state),
@@ -577,7 +707,6 @@ export function createInitialWorldState(options: {
     });
   }
 
-  // Initial combat squads & fortifications based on scenario
   // Healthy starting detachment
   spawnUnit(state, 'sapper', 420, rng, { stance: 'harvest' });
   spawnUnit(state, 'guard', 680, rng, { stance: 'hold' });
@@ -587,20 +716,20 @@ export function createInitialWorldState(options: {
   spawnUnit(state, 'pegasus_lancer', 760, rng, { stance: 'hold' });
 
   // Infected starting nest pack (calm & seemingly harmless in their own biome during opening!)
-  spawnUnit(state, 'erratic', 2740, rng, { alerted: false, stance: 'hold' });
-  spawnUnit(state, 'erratic', 2925, rng, { alerted: false, stance: 'hold' });
-  spawnUnit(state, 'erratic', 3115, rng, { alerted: false, stance: 'hold' });
-  spawnUnit(state, 'erratic', 3245, rng, { alerted: false, stance: 'hold' });
-  spawnUnit(state, 'spore_weaver', 2890, rng, { alerted: false, stance: 'hold' });
-  spawnUnit(state, 'winged_stalker', 2860, rng, { alerted: false, stance: 'hold' });
-  spawnUnit(state, 'bloater', 3040, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'erratic', 2740 + nestShift, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'erratic', 2925 + nestShift, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'erratic', 3115 + nestShift, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'erratic', 3245 + nestShift, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'spore_weaver', 2890 + nestShift, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'winged_stalker', 2860 + nestShift, rng, { alerted: false, stance: 'hold' });
+  spawnUnit(state, 'bloater', 3040 + nestShift, rng, { alerted: false, stance: 'hold' });
 
   // Force first idle nest erratics right into goofy wall_bonking & clowning so players see it immediately!
   const nestErratics = state.units.filter((u) => u.kind === 'erratic');
   if (nestErratics[0]) {
     nestErratics[0].state = 'wall_bonking';
-    nestErratics[0].bonkWallX = NEST_BONK_WALL_XS[0];
-    nestErratics[0].x = NEST_BONK_WALL_XS[0] - 16;
+    nestErratics[0].bonkWallX = NEST_BONK_WALL_XS[0] + nestShift;
+    nestErratics[0].x = NEST_BONK_WALL_XS[0] + nestShift - 16;
     nestErratics[0].z = 0.1;
     nestErratics[0].facing = 1;
   }
@@ -610,42 +739,67 @@ export function createInitialWorldState(options: {
   }
   if (nestErratics[2]) {
     nestErratics[2].state = 'wall_bonking';
-    nestErratics[2].bonkWallX = NEST_BONK_WALL_XS[2];
-    nestErratics[2].x = NEST_BONK_WALL_XS[2] - 16;
+    nestErratics[2].bonkWallX = NEST_BONK_WALL_XS[2] + nestShift;
+    nestErratics[2].x = NEST_BONK_WALL_XS[2] + nestShift - 16;
     nestErratics[2].z = 0.1;
     nestErratics[2].facing = 1;
   }
 
+  // Canterlot Remnants Inherited Day-0 Mountain Infrastructure & Small Elite Garrison!
+  if (isThreeWay) {
+    for (const node of state.buildNodes) {
+      if (node.elevation === 'mountain' && node.legacyKind) {
+        buildTowerOnNode(state, node, node.legacyKind, true);
+      }
+    }
+    spawnUnit(state, 'solar_halberdier', 2025, rng, { elevation: 'mountain', stance: 'hold' });
+    spawnUnit(state, 'solar_halberdier', 2060, rng, { elevation: 'mountain', stance: 'hold' });
+    spawnUnit(state, 'vault_marksman', 2160, rng, { elevation: 'mountain', stance: 'hold' });
+    spawnUnit(state, 'reliquary_keeper', 2230, rng, { elevation: 'mountain', stance: 'hold' });
+    if (options.scenario === 'total_collapse') {
+      spawnUnit(state, 'spire_commander', 2195, rng, { elevation: 'mountain', stance: 'hold' });
+      spawnUnit(state, 'royal_seraph', 2085, rng, { elevation: 'mountain', stance: 'hold' });
+    }
+  }
+
   // Scenario-specific forward defenses & extra forces
+  const healthyNodes = state.buildNodes.filter((n) => n.biome === 'refugio');
+  const nestNodes = state.buildNodes.filter((n) => n.biome === 'nido');
+  const desertNodes = state.buildNodes.filter((n) => n.biome === 'desierto' && !n.isDesertRelic);
+
   if (options.scenario === 'blood_moon_siege' || options.scenario === 'total_collapse') {
-    buildTowerOnNode(state, state.buildNodes[1]!, 'barricade');
-    buildTowerOnNode(state, state.buildNodes[0]!, 'watchtower');
-    buildTowerOnNode(state, state.buildNodes[6]!, 'bone_wall');
-    buildTowerOnNode(state, state.buildNodes[7]!, 'bile_cyst');
+    if (healthyNodes[1]) buildTowerOnNode(state, healthyNodes[1], 'barricade');
+    if (healthyNodes[0]) buildTowerOnNode(state, healthyNodes[0], 'watchtower');
+    if (nestNodes[0]) buildTowerOnNode(state, nestNodes[0], 'bone_wall');
+    if (nestNodes[1]) buildTowerOnNode(state, nestNodes[1], 'bile_cyst');
     spawnUnit(state, 'purifier', 780, rng, { stance: 'hold' });
     spawnUnit(state, 'sapper', 460, rng, { stance: 'harvest' });
-    spawnUnit(state, 'ripper', 2680, rng, { alerted: false, stance: 'hold' });
-    spawnUnit(state, 'howler', 2780, rng, { alerted: false, stance: 'hold' });
+    spawnUnit(state, 'ripper', 2680 + nestShift, rng, { alerted: false, stance: 'hold' });
+    spawnUnit(state, 'howler', 2780 + nestShift, rng, { alerted: false, stance: 'hold' });
   }
 
   if (options.scenario === 'total_collapse') {
-    buildTowerOnNode(state, state.buildNodes[2]!, 'watchtower');
-    buildTowerOnNode(state, state.buildNodes[5]!, 'brood_burrow');
+    if (desertNodes[0]) buildTowerOnNode(state, desertNodes[0], 'watchtower');
+    if (desertNodes[desertNodes.length - 1]) buildTowerOnNode(state, desertNodes[desertNodes.length - 1]!, 'brood_burrow');
     spawnUnit(state, 'hero_dawn', 860, rng, { stance: 'hold' });
-    spawnUnit(state, 'apex_moth', 2740, rng, { alerted: false, stance: 'hold' });
+    spawnUnit(state, 'apex_moth', 2740 + nestShift, rng, { alerted: false, stance: 'hold' });
   }
 
   // Chronicle intro
   const diffName = DIFFICULTY_MODS[options.difficulty].name;
   pushChronicle(
     state,
-    `${sc.name} (${diffName}). Los civiles mantienen el Refugio mientras la plaga bulle al Este.`,
+    isThreeWay
+      ? `${sc.name} (${diffName}) · PEÑÓN DE CANTERLOT: 3 facciones activas. Los Remanentes vigilan desde la Aguja (Neutrales con el Refugio).`
+      : `${sc.name} (${diffName}). Los civiles mantienen el Refugio mientras la plaga bulle al Este.`,
     'info',
   );
   if (options.mode === 'spectator') {
     pushChronicle(
       state,
-      'Modo Espectador IA vs IA activo. Usa WASD o el minimapa para observar los 3 biomas.',
+      isThreeWay
+        ? 'Modo Espectador IA 3 Bandos activo. Usa F1–F4 o el minimapa para observar el valle y la Aguja.'
+        : 'Modo Espectador IA vs IA activo. Usa WASD o el minimapa para observar los 3 biomas.',
       'warn',
     );
   }

@@ -1,9 +1,7 @@
 import {
   BG_LIFE_Y,
-  BIOME_DESIERTO_END,
-  BIOME_REFUGIO_END,
   HEALTHY_BASE_X,
-  INFECTED_BASE_X,
+  MOUNTAIN_ELEVATION_PX,
   ROAD_TOP_Y,
   TOWER_SPECS,
   UNIT_SPECS,
@@ -11,6 +9,7 @@ import {
   VIEW_W,
   zToScreenY,
 } from '../core/constants';
+import { getElevationOffsetY } from '../core/diplomacy';
 import { PAL } from '../core/palette';
 import type { WorldState } from '../core/types';
 import { BAYER_4X4 } from './pixelCanvas';
@@ -19,17 +18,17 @@ interface LightSource {
   x: number;
   y: number;
   r: number;
-  warmth: number; // 0 = faint crimson/neutral, 1 = tallow torchlight
+  warmth: number;
 }
 
 /**
- * Renders crisp Bayer 4x4 ordered-dithered Gothic Night Darkness + Warm Lantern Pools
+ * Renders crisp Bayer 4x4 ordered-dithered Gothic Night Darkness + Warm Lantern/Solar Pools
  * (ZERO blurry neon bloom!) AND Desert Sandstorm / Spore Rain weather effects.
  */
 export class PixelLightingRenderer {
   private lightCanvas: HTMLCanvasElement;
   private lctx: CanvasRenderingContext2D;
-  private readonly scale = 4; // 160x90 dithered pixel light grid for crisp 60fps performance
+  private readonly scale = 4;
   private readonly lw = VIEW_W / 4;
   private readonly lh = VIEW_H / 4;
   private imgData: ImageData;
@@ -51,10 +50,7 @@ export class PixelLightingRenderer {
     camX: number,
     viewW: number,
   ): void {
-    // 1. Weather effects (Sandstorm in Desert, Spore Rain across battlefield)
     this.renderWeather(ctx, state, camX, viewW);
-
-    // 2. Bayer 4x4 Ordered-Dithered Night Darkness & Torch/Quarantine Light Cones!
     if (state.settings.ditherLighting && state.darkness > 0.04) {
       this.renderDitheredNight(ctx, state, camX, viewW);
     }
@@ -69,7 +65,6 @@ export class PixelLightingRenderer {
     const lights: LightSource[] = [];
     const flick = Math.sin(state.time * 11) * 3;
 
-    // Campfires & Lantern Posts in Refugio
     for (const p of state.props) {
       if (p.kind !== 'campfire' && p.kind !== 'lantern_post') continue;
       const sx = p.x - camX;
@@ -82,44 +77,56 @@ export class PixelLightingRenderer {
       });
     }
 
-    // Main Bases
     if (HEALTHY_BASE_X - camX > -220 && HEALTHY_BASE_X - camX < viewW + 220) {
       lights.push({ x: HEALTHY_BASE_X - camX, y: ROAD_TOP_Y - 46, r: 175 + flick, warmth: 1 });
     }
-    if (INFECTED_BASE_X - camX > -140 && INFECTED_BASE_X - camX < viewW + 140) {
-      lights.push({ x: INFECTED_BASE_X - camX, y: ROAD_TOP_Y - 40, r: 62, warmth: 0 });
+    if (state.infectedBase.x - camX > -140 && state.infectedBase.x - camX < viewW + 140) {
+      lights.push({ x: state.infectedBase.x - camX, y: ROAD_TOP_Y - 40, r: 62, warmth: 0 });
     }
-
-    // Built Towers (Watchtowers, Medbays, Pyre Beacons illuminate huge quarantine pools!)
-    for (const node of state.buildNodes) {
-      if (!node.tower) continue;
-      const spec = TOWER_SPECS[node.tower.kind];
-      const sx = node.x - camX;
-      if (sx < -spec.lightRadius || sx > viewW + spec.lightRadius) continue;
+    if (
+      state.canterlotBase &&
+      state.canterlotBase.hp > 0 &&
+      state.canterlotBase.x - camX > -240 &&
+      state.canterlotBase.x - camX < viewW + 240
+    ) {
       lights.push({
-        x: sx,
-        y: ROAD_TOP_Y - 32,
-        r: spec.lightRadius + (node.tower.kind === 'pyre_beacon' ? flick * 2 : 0),
-        warmth: node.tower.faction === 'healthy' ? 1 : 0,
+        x: state.canterlotBase.x - camX,
+        y: ROAD_TOP_Y - 56 - MOUNTAIN_ELEVATION_PX,
+        r: 205 + flick,
+        warmth: 1,
       });
     }
 
-    // Illuminated Units (Purifiers, Arcanista, Capitana, Medics, Sappers)
+    for (const node of state.buildNodes) {
+      if (!node.tower) continue;
+      const spec = TOWER_SPECS[node.tower.kind];
+      if (spec.lightRadius <= 0) continue;
+      const sx = node.x - camX;
+      if (sx < -spec.lightRadius || sx > viewW + spec.lightRadius) continue;
+      const elevY = getElevationOffsetY(node.elevation, node.x);
+      lights.push({
+        x: sx,
+        y: ROAD_TOP_Y - 32 - elevY,
+        r: spec.lightRadius + (node.tower.kind === 'pyre_beacon' || node.tower.kind === 'solar_obelisk' ? flick * 2 : 0),
+        warmth: node.tower.faction !== 'infected' ? 1 : 0,
+      });
+    }
+
     for (const u of state.units) {
       if (u.hp <= 0) continue;
       const spec = UNIT_SPECS[u.kind];
       if (!spec.lightRadius) continue;
       const sx = u.x - camX;
       if (sx < -spec.lightRadius || sx > viewW + spec.lightRadius) continue;
+      const elevY = getElevationOffsetY(u.elevation, u.x);
       lights.push({
         x: sx,
-        y: zToScreenY(u.z) - u.altitude - 14,
+        y: zToScreenY(u.z) - u.altitude - elevY - 14,
         r: spec.lightRadius,
         warmth: 1,
       });
     }
 
-    // Active Zone Effects (Incendiary Fire & Solar Ward tear open night darkness!)
     for (const z of state.zoneEffects) {
       if (z.kind !== 'incendiary_fire' && z.kind !== 'solar_ward') continue;
       const sx = z.x - camX;
@@ -131,14 +138,14 @@ export class PixelLightingRenderer {
       });
     }
 
-    // Burning incinerated corpses glow warmly in the night
     for (const c of state.corpses) {
       if (!c.incinerated || c.burnedTimer <= 0.2) continue;
       const sx = c.x - camX;
       if (sx < -50 || sx > viewW + 50) continue;
+      const elevY = getElevationOffsetY(c.elevation, c.x);
       lights.push({
         x: sx,
-        y: zToScreenY(c.z) - 6,
+        y: zToScreenY(c.z) - elevY - 6,
         r: 44 + flick,
         warmth: 1,
       });
@@ -148,7 +155,7 @@ export class PixelLightingRenderer {
     const lw = this.lw;
     const lh = this.lh;
     const sc = this.scale;
-    const baseDarkAlpha = state.darkness * 0.72; // Deep gothic dread while preserving silhouettes!
+    const baseDarkAlpha = state.darkness * 0.72;
 
     for (let gy = 0; gy < lh; gy++) {
       const py = gy * sc + 2;
@@ -178,13 +185,11 @@ export class PixelLightingRenderer {
         const shadowLevel = Math.max(0, baseDarkAlpha * (1 - illum * 1.25));
 
         if (illum > 0.25 && warm > 0.5 && illum - bayer * 0.25 > 0.35) {
-          // Subtle warm tallow-parchment lantern glaze (muted, zero neon!)
           data[idx] = 196;
           data[idx + 1] = 132;
           data[idx + 2] = 64;
           data[idx + 3] = Math.round(illum * 26 * state.darkness);
         } else if (shadowLevel > bayer * 0.22) {
-          // True quantized crisp pixel darkness steps!
           const quant = Math.round((Math.round(shadowLevel * 4) / 4) * 255);
           data[idx] = 13;
           data[idx + 1] = 8;
@@ -209,7 +214,6 @@ export class PixelLightingRenderer {
   ): void {
     const t = state.time;
 
-    // Subtle ash motes always drifting over gothic wasteland
     ctx.fillStyle = PAL.ashLight;
     for (let i = 0; i < 18; i++) {
       const ax = (((i * 73 - t * 14 - camX * 0.6) % viewW) + viewW) % viewW;
@@ -218,9 +222,9 @@ export class PixelLightingRenderer {
     }
 
     if (state.weather === 'sandstorm' && state.weatherIntensity > 0.05) {
-      // Strongest across the Neutral Desert biome!
       const centerX = camX + viewW * 0.5;
-      const inDesert = centerX > BIOME_REFUGIO_END - 220 && centerX < BIOME_DESIERTO_END + 220 ? 1 : 0.45;
+      const inDesert =
+        centerX > state.biomeRefugioEnd - 220 && centerX < state.biomeDesiertoEnd + 220 ? 1 : 0.45;
       const k = state.weatherIntensity * inDesert;
 
       ctx.fillStyle = `rgba(146, 104, 62, ${(0.22 * k).toFixed(3)})`;

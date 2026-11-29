@@ -70,6 +70,25 @@
             </div>
             <div class="strip-title">PLAGA</div>
           </section>
+
+          <section id="canterlot-top-strip" class="canterlot-subbar hidden" aria-label="Telemetría de Canterlot">
+            <div class="strip-title canterlot-title">⚜ LA AGUJA</div>
+            <div class="stat-pill gold" title="Oro de Bóveda acumulado en las cámaras selladas de Canterlot">
+              <span>ORO</span><b id="hud-c-primary">0</b>
+            </div>
+            <div class="stat-pill aether" title="Éter de Reliquia generado por la Bóveda y Obeliscos del Desierto">
+              <span>ÉTER</span><b id="hud-c-secondary">0</b>
+            </div>
+            <div class="stat-pill" title="Población de Élite de Canterlot (calidad inmensa, números reducidos)">
+              <span>ÉLITE</span><b id="hud-c-pop">0/9</b>
+            </div>
+            <div class="stat-pill base-hp" title="Integridad del Trono de la Aguja en la cima del Peñón">
+              <span>AGUJA</span><b id="hud-c-base">4600</b>
+            </div>
+            <div id="hud-c-diplomacy" class="diplomacy-badge neutral" title="Relación dinámica entre los Remanentes de Canterlot y el Refugio">
+              REFUGIO: NEUTRAL
+            </div>
+          </section>
         </header>
 
         <div id="hud-toast" class="hud-toast hidden"></div>
@@ -77,10 +96,11 @@
         <!-- BOTTOM COMMAND DOCK -->
         <footer id="bottom-dock">
           <div class="dock-minimap">
-            <div class="minimap-jumps">
-              <button id="btn-jump-refugio" class="jump-btn" title="Ir al Refugio (F1)">F1 · REFUGIO</button>
-              <button id="btn-jump-desierto" class="jump-btn" title="Ir al Desierto Neutral (F2)">F2 · DESIERTO</button>
-              <button id="btn-jump-nido" class="jump-btn" title="Ir a la Zona Infectada (F3)">F3 · NIDO</button>
+            <div id="minimap-jumps" class="minimap-jumps">
+              <button id="btn-jump-refugio" class="jump-btn" title="Ir al Refugio (F1)">REFUGIO</button>
+              <button id="btn-jump-desierto" class="jump-btn" title="Ir al Desierto Neutral (F2)">DESIERTO</button>
+              <button id="btn-jump-aguja" class="jump-btn canterlot-jump hidden" title="Ir al Peñón de Canterlot (F4)">⚜ AGUJA</button>
+              <button id="btn-jump-nido" class="jump-btn" title="Ir a la Zona Infectada (F3)">NIDO</button>
             </div>
             <canvas id="minimap-canvas" width="276" height="74"></canvas>
           </div>
@@ -99,20 +119,29 @@
         <canvas id="game-canvas" width="1280" height="720"></canvas>
       </div>
 
-      <!-- GOTHIC TITLE & SKIRMISH SETUP OVERLAY (over live 3-biome panorama!) -->
+      <!-- GOTHIC TITLE & SKIRMISH SETUP OVERLAY (over live panorama!) -->
       <section id="title-screen" class="overlay-screen">
         <div class="title-card">
-          <div class="title-crest">v0.1 · CENIZA Y HIERRO · REGISTRO DE CUARENTENA</div>
+          <div class="title-crest">v0.2 · LA AGUJA SELLADA · REGISTRO DE CUARENTENA</div>
           <h1>PALE HOOF</h1>
           <div class="title-sub">LAST QUARANTINE · TOWER VS TOWER RTS</div>
 
           <div class="setup-grid">
             <div class="setup-group">
               <label>FACCIÓN Y MODO</label>
-              <div class="choice-row">
+              <div class="choice-row four-cols">
                 <button class="choice-btn active" data-mode="healthy">PONIS SANOS (REFUGIO)</button>
                 <button class="choice-btn" data-mode="infected">PLAGA INFECTADA (NIDO)</button>
+                <button class="choice-btn canterlot-choice" data-mode="canterlot">⚜ CANTERLOT (ÉLITE)</button>
                 <button class="choice-btn" data-mode="spectator">ESPECTADOR IA vs IA</button>
+              </div>
+            </div>
+
+            <div class="setup-group">
+              <label>TEATRO DE OPERACIONES</label>
+              <div class="choice-row two-cols">
+                <button class="choice-btn active" data-map="canterlot_3way">⚜ PEÑÓN DE CANTERLOT · 3 BANDOS</button>
+                <button class="choice-btn" data-map="classic_2way">CLÁSICO · 2 BANDOS</button>
               </div>
             </div>
 
@@ -187,10 +216,11 @@
           </div>
           <div class="manual-tabs">
             <button class="choice-btn active" data-manual-tab="healthy">PONIS SANOS</button>
-            <button class="choice-btn" data-manual-tab="infected">PLAGA (ESTADIOS II–V)</button>
-            <button class="choice-btn" data-manual-tab="towers">TORRES Y ESTRUCTURAS</button>
-            <button class="choice-btn" data-manual-tab="controls">CONTROLES Y BIOMAS</button>
-            <button class="choice-btn" data-manual-tab="changelog">NOVEDADES v0.1</button>
+            <button class="choice-btn" data-manual-tab="infected">PLAGA (II–V)</button>
+            <button class="choice-btn canterlot-choice" data-manual-tab="canterlot">⚜ CANTERLOT</button>
+            <button class="choice-btn" data-manual-tab="towers">TORRES Y LEGADO</button>
+            <button class="choice-btn" data-manual-tab="controls">CONTROLES</button>
+            <button class="choice-btn" data-manual-tab="changelog">NOVEDADES v0.2</button>
           </div>
           <div id="manual-body" class="manual-body"></div>
         </div>

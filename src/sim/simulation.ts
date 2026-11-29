@@ -1,18 +1,20 @@
 import {
   ABILITY_SPECS,
   DAY_CYCLE_SECONDS,
-  MYCELIUM_SEGMENTS,
-  WORLD_WIDTH,
+  MOUNTAIN_LEFT_X,
+  MOUNTAIN_RIGHT_X,
 } from '../core/constants';
+import { areFactionsHostile, shiftCanterlotRefugioTrust } from '../core/diplomacy';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
 import { allocateId, emitSound, pushChronicle, pushThreatAlert, spawnUnit } from '../core/state';
-import type { AbilityId, WorldState } from '../core/types';
+import type { AbilityId, PlayableFaction, WorldState } from '../core/types';
 import { updateCivilians, updateFauna } from './backgroundAI';
 import {
   addMyceliumAt,
   damageUnit,
   getViralResistance,
+  notifyDiplomacyTransition,
   spawnDecal,
   spawnFloatingText,
   spawnGoreBurst,
@@ -25,7 +27,7 @@ import { updateTowersAndBases } from './towers';
 import { updateUnits } from './unitAI';
 
 /**
- * Advances the entire deterministic 3-biome RTS world by `dt` seconds.
+ * Advances the entire deterministic 3-biome (or 4-biome Peñón de Canterlot) RTS world by `dt` seconds.
  */
 export function stepSimulation(state: WorldState, dt: number, rng: SeededRng): void {
   if (state.paused || state.tacticalPause || state.winner) return;
@@ -48,10 +50,10 @@ export function stepSimulation(state: WorldState, dt: number, rng: SeededRng): v
   // 4. Ability Cooldowns & Active Zone Effects (including Telegraphed Burrow Eruption!)
   updateAbilitiesAndZones(state, dt, rng);
 
-  // 5. Dynamic Neutral Desert Objectives (Contested Caravans & Amber Vein Surges!)
+  // 5. Dynamic Neutral Desert Objectives (3-way Contested Caravans & Amber Vein Surges!)
   updateDesertEvents(state, dt, rng);
 
-  // 6. Passive & Asymmetric Vein/Mycelium Economy
+  // 6. Passive & Asymmetric Vein/Mycelium/Relic Economy
   updateEconomyAndVeins(state, dt, rng);
 
   // 7. Living Background Ecosystems (Sanctuary Civilians & Desert Fauna)
@@ -101,16 +103,15 @@ function updateDayNightCycle(state: WorldState, dt: number): void {
       '☾ Cae la Luna de Sangre. Enciendan los faros: en la oscuridad los Infectados se vuelven más feroces.',
       'horror',
     );
-    emitSound(state, 'phase_shift', 1800, 0.75);
+    emitSound(state, 'phase_shift', state.worldWidth * 0.5, 0.75);
   }
 }
 
 function updateOutbreakPhase(state: WorldState): void {
-  // Count ONLY mycelium expansion ABOVE the initial 26% Nest baseline so Phase I lasts ~90-120s!
   const extraMycelium = Math.max(0, state.myceliumPercent - 26);
   const score =
     state.time * 0.62 +
-    (state.stats.healthyLost + state.stats.infectedSlain) * 3.4 +
+    (state.stats.healthyLost + state.stats.infectedSlain + state.stats.canterlotLost) * 3.4 +
     state.stats.liveMutations * 12 +
     extraMycelium * 1.65;
 
@@ -122,10 +123,10 @@ function updateOutbreakPhase(state: WorldState): void {
   if (targetPhase > state.outbreakPhase) {
     state.outbreakPhase = targetPhase;
     state.stats.maxPhaseReached = Math.max(state.stats.maxPhaseReached, targetPhase);
-    emitSound(state, 'phase_shift', 1800, 0.95);
+    emitSound(state, 'phase_shift', state.worldWidth * 0.5, 0.95);
     const msgs: Record<1 | 2 | 3 | 4, string> = {
       1: 'FASE I DEL BROTE.',
-      2: '⚠ FASE II DEL BROTE: Purificadores, Desgarradores, Faros, Obuses y Héroes Ápex I desbloqueados.',
+      2: '⚠ FASE II DEL BROTE: Purificadores, Desgarradores, Centinelas de Mármol y Héroes Ápex I desbloqueados.',
       3: '☠ FASE III — COLAPSO: Arcanista de la Corona y Paciente Cero: Coloso Quimérico disponibles.',
       4: '☠ FASE IV — JUICIO DE CENIZA: Infección total; velocidad de producción y ferocidad al límite.',
     };
@@ -205,7 +206,6 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         kind: 'spore',
       });
     } else if (z.kind === 'burrow_telegraph') {
-      // Cracking, trembling ground boil throwing upward dirt & gore chunks before eruption!
       if (rng.chance(0.65)) {
         spawnParticle(state, {
           x: z.x + rng.range(-24, 24),
@@ -224,7 +224,6 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         });
       }
 
-      // Check if an active incendiary_fire overlaps this tunnel -> counterplay!
       if (!z.scorched) {
         for (const other of state.zoneEffects) {
           if (other.kind === 'incendiary_fire' && Math.abs(other.x - z.x) <= other.radius + 20) {
@@ -234,7 +233,6 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         }
       }
 
-      // When telegraph finishes -> erupt units!
       if (z.life <= 0) {
         spawnDecal(state, z.x, 0.5, 'burrow_hole', 18, rng);
         spawnGoreBurst(state, z.x, 8, 0.5, 24, rng, true);
@@ -245,7 +243,6 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         const capRoom = Math.max(1, state.infectedEco.populationCap + 2 - infPop);
 
         if (z.scorched) {
-          // Counterplay reward: Incendiary Purge killed most of the emerging brood!
           const survivor = spawnUnit(state, 'erratic', z.x, rng, {
             alerted: true,
             stance: 'advance',
@@ -273,12 +270,18 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
       if (z.kind === 'incendiary_fire') {
         addMyceliumAt(state, z.x, -0.08, z.radius);
         for (const u of state.units) {
-          if (u.faction === 'infected' && u.hp > 0 && Math.abs(u.x - z.x) <= z.radius && u.altitude < 26) {
+          if (
+            areFactionsHostile(state, 'healthy', u.faction) &&
+            u.elevation === 'valley' &&
+            u.hp > 0 &&
+            Math.abs(u.x - z.x) <= z.radius &&
+            u.altitude < 26
+          ) {
             damageUnit(state, u, 16, 12, 0, 'healthy', rng, undefined, { cauterize: true });
           }
         }
         for (const c of state.corpses) {
-          if (!c.incinerated && Math.abs(c.x - z.x) <= z.radius) {
+          if (!c.incinerated && c.elevation === 'valley' && Math.abs(c.x - z.x) <= z.radius) {
             c.incinerated = true;
             c.burnedTimer = 2.0;
             state.stats.corpsesIncinerated += 1;
@@ -286,9 +289,10 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         }
       } else if (z.kind === 'miasma_cloud') {
         for (const u of state.units) {
-          if (u.hp <= 0 || Math.abs(u.x - z.x) > z.radius) continue;
-          if (u.faction === 'healthy' && u.state !== 'mutating' && u.altitude < 36) {
-            u.viralLoad = Math.min(100, u.viralLoad + 4.4 * getViralResistance(u));
+          if (u.hp <= 0 || u.elevation !== 'valley' || Math.abs(u.x - z.x) > z.radius) continue;
+          if (areFactionsHostile(state, 'infected', u.faction) && u.state !== 'mutating' && u.altitude < 36) {
+            const cap = u.faction === 'canterlot' ? 28 : 100;
+            u.viralLoad = Math.min(cap, u.viralLoad + 4.4 * getViralResistance(u));
           } else if (u.faction === 'infected') {
             u.hp = Math.min(u.maxHp, u.hp + 5.0);
           }
@@ -334,93 +338,149 @@ function updateDesertEvents(state: WorldState, dt: number, rng: SeededRng): void
     }
   }
 
-  // 2. Active Lost Supply Caravan tug-of-war capture objective
+  // 2. Active Lost Supply Caravan 3-way tug-of-war capture objective
   if (state.caravan) {
     const c = state.caravan;
     c.pulsePhase += dt * 3.2;
     c.life -= dt;
 
-    let healthyPower = 0;
-    let infectedPower = 0;
+    const power: Record<PlayableFaction, number> = { healthy: 0, infected: 0, canterlot: 0 };
     for (const u of state.units) {
-      if (u.hp <= 0 || u.state === 'mutating') continue;
+      if (u.hp <= 0 || u.state === 'mutating' || u.elevation !== 'valley') continue;
       if (Math.abs(u.x - c.x) <= 95 && u.altitude < 45) {
-        if (u.faction === 'healthy') healthyPower += 1;
-        else infectedPower += 1;
+        power[u.faction] += u.faction === 'canterlot' ? 1.5 : 1;
       }
     }
 
-    const diff = healthyPower - infectedPower;
-    if (diff > 0) {
-      c.capture = Math.min(100, c.capture + Math.min(2.6, diff) * 14 * dt);
-    } else if (diff < 0) {
-      c.capture = Math.max(-100, c.capture - Math.min(2.6, -diff) * 14 * dt);
-    } else if (Math.abs(c.capture) > 0.5) {
-      c.capture -= Math.sign(c.capture) * 4 * dt;
-    }
+    const sorted: Array<[PlayableFaction, number]> = [
+      ['healthy', power.healthy],
+      ['infected', power.infected],
+      ['canterlot', power.canterlot],
+    ];
+    sorted.sort((a, b) => b[1] - a[1]);
 
-    if (c.capture >= 100) {
-      state.healthyEco.primary += c.rewardPrimary;
-      state.healthyEco.secondary += c.rewardSecondary;
-      state.stats.amberHarvested += c.rewardSecondary;
-      state.stats.caravansCaptured += 1;
-      emitSound(state, 'objective_capture', c.x, 0.95);
-      spawnFloatingText(
-        state,
-        c.x,
-        36,
-        `+${c.rewardPrimary} SUM +${c.rewardSecondary} ÁMBAR`,
-        PAL.tallowPale,
-        1.8,
-      );
-      for (let i = 0; i < 16; i++) {
-        const a = rng.range(Math.PI * 0.1, Math.PI * 0.9);
-        const spd = rng.range(36, 95);
-        spawnParticle(state, {
-          x: c.x + rng.range(-12, 12),
-          y: 12,
-          z: 0.45,
-          vx: Math.cos(a) * spd,
-          vy: Math.sin(a) * spd + 14,
-          size: 2.5,
-          color: rng.pick([PAL.tallowPale, PAL.amberGlint, PAL.parchment]),
-          life: 0.75,
-          maxLife: 0.75,
-          gravity: 135,
-          kind: 'spark',
-        });
+    const leader = sorted[0]!;
+    const runnerUp = sorted[1]!;
+    const advantage = leader[1] - runnerUp[1];
+
+    if (leader[1] > 0 && advantage > 0) {
+      const domFaction = leader[0];
+      const rate = Math.min(2.6, advantage) * 14 * dt;
+      if (c.capturingFaction === null || c.capturingFaction === domFaction) {
+        c.capturingFaction = domFaction;
+        c.capture = Math.min(100, c.capture + rate);
+      } else {
+        c.capture -= rate * 1.15;
+        if (c.capture <= 0) {
+          c.capture = Math.abs(c.capture);
+          c.capturingFaction = domFaction;
+        }
       }
-      pushChronicle(
-        state,
-        `★ ¡Caravana de Canterlot rescatada! (+${c.rewardPrimary} Suministros, +${c.rewardSecondary} Ámbar).`,
-        'info',
-      );
-      state.caravan = null;
-      return;
+    } else if (c.capture > 0.5) {
+      c.capture = Math.max(0, c.capture - 4 * dt);
+      if (c.capture <= 0) c.capturingFaction = null;
     }
 
-    if (c.capture <= -100) {
-      const bioGain = Math.round(c.rewardPrimary * 0.92);
-      state.infectedEco.primary += bioGain;
-      state.infectedEco.secondary += c.rewardSecondary;
-      state.stats.biomassHarvested += bioGain;
+    if (c.capture >= 100 && c.capturingFaction) {
+      const winner = c.capturingFaction;
       state.stats.caravansCaptured += 1;
-      addMyceliumAt(state, c.x, 0.24, 75);
-      emitSound(state, 'objective_capture', c.x, 0.95);
-      spawnFloatingText(
-        state,
-        c.x,
-        36,
-        `+${bioGain} BIO +${c.rewardSecondary} ESP`,
-        PAL.bloodBright,
-        1.8,
-      );
-      spawnGoreBurst(state, c.x, 12, 0.45, 18, rng, true);
-      pushChronicle(
-        state,
-        `☣ ¡La horda devora la Caravana perdida! (+${bioGain} Biomasa, +${c.rewardSecondary} Esporas).`,
-        'horror',
-      );
+      emitSound(state, winner === 'canterlot' ? 'canterlot_chime' : 'objective_capture', c.x, 0.95);
+
+      if (winner === 'healthy') {
+        state.healthyEco.primary += c.rewardPrimary;
+        state.healthyEco.secondary += c.rewardSecondary;
+        state.stats.amberHarvested += c.rewardSecondary;
+        // Minor diplomatic friction if Refugio seized a Caravan right next to Canterlot elites
+        if (state.canterlotBase && power.canterlot > 0) {
+          shiftCanterlotRefugioTrust(state, -14, (n, p) => notifyDiplomacyTransition(state, n, p));
+        }
+        spawnFloatingText(
+          state,
+          c.x,
+          36,
+          `+${c.rewardPrimary} SUM +${c.rewardSecondary} ÁMBAR`,
+          PAL.tallowPale,
+          1.8,
+        );
+        for (let i = 0; i < 16; i++) {
+          const a = rng.range(Math.PI * 0.1, Math.PI * 0.9);
+          const spd = rng.range(36, 95);
+          spawnParticle(state, {
+            x: c.x + rng.range(-12, 12),
+            y: 12,
+            z: 0.45,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd + 14,
+            size: 2.5,
+            color: rng.pick([PAL.tallowPale, PAL.amberGlint, PAL.parchment]),
+            life: 0.75,
+            maxLife: 0.75,
+            gravity: 135,
+            kind: 'spark',
+          });
+        }
+        pushChronicle(
+          state,
+          `★ ¡Caravana de Canterlot rescatada! (+${c.rewardPrimary} Suministros, +${c.rewardSecondary} Ámbar).`,
+          'info',
+        );
+      } else if (winner === 'canterlot') {
+        const goldGain = Math.round(c.rewardPrimary * 1.35);
+        const aetherGain = Math.round(c.rewardSecondary * 1.25);
+        state.canterlotEco.primary += goldGain;
+        state.canterlotEco.secondary += aetherGain;
+        spawnFloatingText(
+          state,
+          c.x,
+          36,
+          `+${goldGain} ORO +${aetherGain} ÉTER`,
+          PAL.goldPale,
+          1.8,
+        );
+        for (let i = 0; i < 18; i++) {
+          const a = rng.range(Math.PI * 0.1, Math.PI * 0.9);
+          const spd = rng.range(36, 95);
+          spawnParticle(state, {
+            x: c.x + rng.range(-12, 12),
+            y: 12,
+            z: 0.45,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd + 14,
+            size: 2.5,
+            color: rng.pick([PAL.goldPale, PAL.goldBright, PAL.royalCrimsonLight]),
+            life: 0.75,
+            maxLife: 0.75,
+            gravity: 135,
+            kind: 'spark',
+          });
+        }
+        pushChronicle(
+          state,
+          `⚜ ¡Los Remanentes de Canterlot reclaman su Caravana Real! (+${goldGain} Oro, +${aetherGain} Éter).`,
+          'info',
+        );
+      } else {
+        const bioGain = Math.round(c.rewardPrimary * 0.92);
+        state.infectedEco.primary += bioGain;
+        state.infectedEco.secondary += c.rewardSecondary;
+        state.stats.biomassHarvested += bioGain;
+        addMyceliumAt(state, c.x, 0.24, 75);
+        spawnFloatingText(
+          state,
+          c.x,
+          36,
+          `+${bioGain} BIO +${c.rewardSecondary} ESP`,
+          PAL.bloodBright,
+          1.8,
+        );
+        spawnGoreBurst(state, c.x, 12, 0.45, 18, rng, true);
+        pushChronicle(
+          state,
+          `☣ ¡La horda devora la Caravana perdida! (+${bioGain} Biomasa, +${c.rewardSecondary} Esporas).`,
+          'horror',
+        );
+      }
+
       state.caravan = null;
       return;
     }
@@ -440,11 +500,14 @@ function updateDesertEvents(state: WorldState, dt: number, rng: SeededRng): void
     state.desertEventToggle += 1;
 
     if (isCaravan) {
-      const spawnX = Math.round(rng.range(1440, 2140));
+      const spawnX = state.canterlotBase
+        ? Math.round(rng.chance(0.5) ? rng.range(1380, 1700) : rng.range(2640, 2940))
+        : Math.round(rng.range(1440, 2140));
       state.caravan = {
         id: allocateId(state),
         x: spawnX,
         capture: 0,
+        capturingFaction: null,
         life: 68,
         maxLife: 68,
         pulsePhase: 0,
@@ -484,11 +547,12 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
   state.healthyEco.secondaryRate = Number(healthyAmberRate.toFixed(1));
   state.healthyEco.secondary += healthyAmberRate * dt;
 
+  const segCount = Math.max(1, state.myceliumGrid.length);
   let mycSum = 0;
-  for (let i = 0; i < MYCELIUM_SEGMENTS; i++) {
+  for (let i = 0; i < segCount; i++) {
     mycSum += state.myceliumGrid[i]!;
   }
-  state.myceliumPercent = Math.round((mycSum / MYCELIUM_SEGMENTS) * 100);
+  state.myceliumPercent = Math.round((mycSum / segCount) * 100);
 
   let corruptedPower = 0;
   for (const v of state.veins) {
@@ -520,21 +584,61 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
   }
 
   const extraMyc = Math.max(0, state.myceliumPercent - 20);
-  const infBiomassRate = (7.05 + (state.isNight ? 1.25 : 0)) * phaseBonus;
-  const infSporeRate = (1.42 + extraMyc * 0.028 + corruptedPower * 0.9) * phaseBonus;
+  const threeWayPlagueMult = state.canterlotBase ? 1.42 : 1.0;
+  const infBiomassRate = (7.05 + (state.isNight ? 1.25 : 0)) * phaseBonus * threeWayPlagueMult;
+  const infSporeRate =
+    (1.42 + extraMyc * 0.028 + corruptedPower * 0.9) * phaseBonus * threeWayPlagueMult;
   state.infectedEco.primaryRate = Number(infBiomassRate.toFixed(1));
   state.infectedEco.secondaryRate = Number(infSporeRate.toFixed(1));
   state.infectedEco.primary += infBiomassRate * dt;
   state.infectedEco.secondary += infSporeRate * dt;
+
+  // Canterlot Inherited Royal Vault + Awakened Desert Relics Economy
+  if (state.canterlotBase && state.canterlotBase.hp > 0) {
+    let vaultGoldBonus = 0;
+    let vaultAetherBonus = 0;
+    let desertRelicCount = 0;
+    for (const node of state.buildNodes) {
+      if (!node.tower || node.tower.faction !== 'canterlot') continue;
+      if (node.tower.kind === 'relic_vault') {
+        vaultGoldBonus += node.tower.level === 2 ? 6.0 : 3.5;
+        vaultAetherBonus += node.tower.level === 2 ? 0.9 : 0.4;
+      } else if (node.tower.kind === 'desert_obelisk') {
+        desertRelicCount += node.tower.level === 2 ? 1.5 : 1;
+      }
+    }
+    const goldRate = (9.2 + vaultGoldBonus) * phaseBonus;
+    const aetherRate = (2.3 + vaultAetherBonus + desertRelicCount * 1.4) * phaseBonus;
+    state.canterlotEco.primaryRate = Number(goldRate.toFixed(1));
+    state.canterlotEco.secondaryRate = Number(aetherRate.toFixed(1));
+    state.canterlotEco.primary += goldRate * dt;
+    state.canterlotEco.secondary += aetherRate * dt;
+  }
 }
 
 function emitBiomeAmbientMotes(state: WorldState, rng: SeededRng): void {
   if (state.particles.length > 360 || !rng.chance(0.28)) return;
   const roll = rng.next();
-  if (roll < 0.34) {
+  if (state.canterlotBase && roll < 0.22) {
+    // Canterlot Aguja summit drifting funeral-gold ash & incense embers
+    spawnParticle(state, {
+      x: rng.range(MOUNTAIN_LEFT_X + 20, MOUNTAIN_RIGHT_X - 20),
+      y: rng.range(12, 95),
+      z: rng.range(0.15, 0.85),
+      elevation: 'mountain',
+      vx: rng.range(-8, 12),
+      vy: rng.range(5, 16),
+      size: 1.5,
+      color: rng.chance(0.55) ? PAL.goldBright : PAL.marbleLight,
+      life: 2.1,
+      maxLife: 2.1,
+      gravity: -3,
+      kind: 'spark',
+    });
+  } else if (roll < 0.44) {
     // Refugio drifting warm hearth ash / embers
     spawnParticle(state, {
-      x: rng.range(140, 1140),
+      x: rng.range(140, state.biomeRefugioEnd - 40),
       y: rng.range(18, 125),
       z: rng.range(0.1, 0.85),
       vx: rng.range(-8, 10),
@@ -546,10 +650,10 @@ function emitBiomeAmbientMotes(state: WorldState, rng: SeededRng): void {
       gravity: -2,
       kind: 'smoke',
     });
-  } else if (roll < 0.67) {
+  } else if (roll < 0.72) {
     // Neutral Desert blowing dust wisps
     spawnParticle(state, {
-      x: rng.range(1180, 2420),
+      x: rng.range(state.biomeRefugioEnd + 20, state.biomeDesiertoEnd - 20),
       y: rng.range(6, 75),
       z: rng.range(0.15, 0.9),
       vx: rng.range(-24, -10),
@@ -564,7 +668,7 @@ function emitBiomeAmbientMotes(state: WorldState, rng: SeededRng): void {
   } else {
     // Infected Nest drifting dark crimson-olive spore snow
     spawnParticle(state, {
-      x: rng.range(2460, WORLD_WIDTH - 120),
+      x: rng.range(state.biomeDesiertoEnd + 40, state.worldWidth - 120),
       y: rng.range(24, 130),
       z: rng.range(0.1, 0.9),
       vx: rng.range(-12, 8),

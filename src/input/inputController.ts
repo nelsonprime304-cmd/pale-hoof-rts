@@ -1,21 +1,30 @@
 import {
   ABILITY_SPECS,
   BG_LIFE_Y,
+  CANTERLOT_UNIT_ORDER,
   HEALTHY_BASE_X,
   HEALTHY_TOWER_ORDER,
   HEALTHY_UNIT_ORDER,
-  INFECTED_BASE_X,
   INFECTED_TOWER_ORDER,
   INFECTED_UNIT_ORDER,
+  MOUNTAIN_BASE_X,
+  MOUNTAIN_LEFT_X,
+  MOUNTAIN_RIGHT_X,
   ROAD_TOP_Y,
   UNIT_SPECS,
   VIEW_H,
   VIEW_W,
-  WORLD_WIDTH,
   zToScreenY,
 } from '../core/constants';
+import { areFactionsHostile, getElevationOffsetY } from '../core/diplomacy';
 import type { SeededRng } from '../core/rng';
-import type { AbilityId, CameraState, WorldState } from '../core/types';
+import type {
+  AbilityId,
+  CameraState,
+  ElevationLayer,
+  PlayableFaction,
+  WorldState,
+} from '../core/types';
 import type { DragBoxState } from '../render/renderer';
 import {
   constructTower,
@@ -39,12 +48,12 @@ export interface InputCallbacks {
 }
 
 /**
- * Complete PC RTS Input Controller:
- * - WASD / Arrows / Middle-Drag / Minimap click-drag camera panning
+ * Complete PC + Mobile RTS Input Controller:
+ * - WASD / Arrows / Middle-Drag / Minimap click-drag / Touch drag camera panning
  * - Crisp 1x / 2x Zoom via Z or Mouse Wheel
- * - Left-click inspect (units, civilians, fauna, build nodes, veins, bases) & Box Selection
- * - Right-click contextual Move / Focus-Fire / Pheromone orders
- * - Space Tactical Pause, 1..8 Unit Hotkeys, Q/W/E Abilities, F1/F2/F3 Biome Jumps, X Quarantine Purge
+ * - Left-click inspect (units, civilians, fauna, build nodes, veins, bases — elevation-aware!) & Box Selection
+ * - Right-click / long-press contextual Move / Focus-Fire / Pheromone orders (valley & elevated mountain)
+ * - Space Tactical Pause, 1..8 Unit Hotkeys, Q/W/E Abilities, R Hero Skill, F1/F2/F3/F4 Biome Jumps, X Quarantine Purge
  */
 export class InputController {
   private keys = new Set<string>();
@@ -131,7 +140,7 @@ export class InputController {
         return;
       }
 
-      // Quick biome camera jumps
+      // Quick biome camera jumps (F1 Refugio, F2 Desierto, F3 Nido, F4 La Aguja)
       const cam = this.cb.getCamera();
       const viewSpan = VIEW_W / cam.zoom;
       if (code === 'F1') {
@@ -141,12 +150,20 @@ export class InputController {
       }
       if (code === 'F2') {
         e.preventDefault();
-        cam.x = Math.max(0, 1800 - viewSpan * 0.5);
+        const desertFocus = state.canterlotBase
+          ? 1560
+          : (state.biomeRefugioEnd + state.biomeDesiertoEnd) * 0.5;
+        cam.x = Math.max(0, Math.min(state.worldWidth - viewSpan, desertFocus - viewSpan * 0.45));
         return;
       }
       if (code === 'F3') {
         e.preventDefault();
-        cam.x = Math.min(WORLD_WIDTH - viewSpan, 3050 - viewSpan * 0.5);
+        cam.x = Math.max(0, state.worldWidth - viewSpan);
+        return;
+      }
+      if (code === 'F4' && state.canterlotBase) {
+        e.preventDefault();
+        cam.x = Math.max(0, Math.min(state.worldWidth - viewSpan, MOUNTAIN_BASE_X - viewSpan * 0.65));
         return;
       }
 
@@ -165,20 +182,37 @@ export class InputController {
       const faction = state.playerFaction;
       if (!faction) return;
 
-      // Digit hotkeys: 1..5 construct tower if a Build Node is selected; otherwise 1..8 train units
+      // Digit hotkeys: construct/restore tower if a Build Node is selected; otherwise train units
       if (code.startsWith('Digit')) {
         const num = Number(code.replace('Digit', ''));
-        if (state.selectedNodeId !== null && num >= 1 && num <= 5) {
-          const tOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
-          const tKind = tOrder[num - 1];
-          if (tKind) {
-            constructTower(state, faction, state.selectedNodeId, tKind);
-            this.cb.onHudDirty();
+        if (state.selectedNodeId !== null) {
+          if (faction === 'canterlot') {
+            if (num === 1) {
+              const node = state.buildNodes.find((n) => n.id === state.selectedNodeId);
+              if (node && !node.tower && node.legacyKind) {
+                constructTower(state, faction, node.id, node.legacyKind);
+                this.cb.onHudDirty();
+              }
+            }
+            return;
           }
-          return;
+          if (num >= 1 && num <= 5) {
+            const tOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
+            const tKind = tOrder[num - 1];
+            if (tKind) {
+              constructTower(state, faction, state.selectedNodeId, tKind);
+              this.cb.onHudDirty();
+            }
+            return;
+          }
         }
         if (num >= 1 && num <= 8) {
-          const order = faction === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
+          const order =
+            faction === 'canterlot'
+              ? CANTERLOT_UNIT_ORDER
+              : faction === 'healthy'
+                ? HEALTHY_UNIT_ORDER
+                : INFECTED_UNIT_ORDER;
           const kind = order[num - 1];
           if (kind) {
             trainUnit(state, faction, kind, this.cb.getRng());
@@ -188,11 +222,17 @@ export class InputController {
         return;
       }
 
-      // Commander Ability hotkeys Q / W / E
+      // Commander Ability / Royal Decree hotkeys Q / W / E
       if (code === 'KeyQ' || code === 'KeyW' || code === 'KeyE') {
         const healthyAbs: AbilityId[] = ['evacuation_bell', 'incendiary_purge', 'solar_flare'];
         const infAbs: AbilityId[] = ['hysteria_shriek', 'burrow_eruption', 'miasma_cloud'];
-        const list = faction === 'healthy' ? healthyAbs : infAbs;
+        const canterlotAbs: AbilityId[] = ['gate_seal', 'relic_barrage', 'spire_deploy'];
+        const list =
+          faction === 'canterlot'
+            ? canterlotAbs
+            : faction === 'healthy'
+              ? healthyAbs
+              : infAbs;
         const idx = code === 'KeyQ' ? 0 : code === 'KeyW' ? 1 : 2;
         const abId = list[idx]!;
         const spec = ABILITY_SPECS[abId];
@@ -253,8 +293,9 @@ export class InputController {
           return;
         }
         if (state.playerFaction) {
-          const enemy = this.findUnitAt(state, pos.worldX, pos.iy, state.playerFaction === 'healthy' ? 'infected' : 'healthy');
-          issueRightClickOrder(state, state.playerFaction, pos.worldX, enemy ? enemy.id : null);
+          const enemy = this.findHostileUnitAt(state, pos.worldX, pos.iy, state.playerFaction);
+          const elev = enemy ? enemy.elevation : this.detectClickElevation(state, pos.worldX, pos.iy);
+          issueRightClickOrder(state, state.playerFaction, pos.worldX, enemy ? enemy.id : null, elev);
           this.cb.onHudDirty();
         }
         return;
@@ -280,6 +321,7 @@ export class InputController {
 
     window.addEventListener('mousemove', (e) => {
       if (!this.cb.isInGame()) return;
+      const state = this.cb.getState();
       const cam = this.cb.getCamera();
       const viewSpan = VIEW_W / cam.zoom;
 
@@ -287,7 +329,7 @@ export class InputController {
         const dx = e.clientX - this.middleLastClientX;
         this.middleLastClientX = e.clientX;
         const pxPerClient = viewSpan / Math.max(1, this.canvas.getBoundingClientRect().width);
-        cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x - dx * pxPerClient));
+        cam.x = Math.max(0, Math.min(state.worldWidth - viewSpan, cam.x - dx * pxPerClient));
         return;
       }
 
@@ -353,7 +395,7 @@ export class InputController {
       { passive: false },
     );
 
-    // Interactive 3-Biome Minimap click & drag panning
+    // Interactive Minimap click & drag panning
     this.minimap.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || !this.cb.isInGame()) return;
       this.cb.onUnlockAudio();
@@ -417,13 +459,15 @@ export class InputController {
           this.longPressFired = true;
           const curState = this.cb.getState();
           if (curState.playerFaction) {
-            const enemy = this.findUnitAt(
+            const enemy = this.findHostileUnitAt(curState, pos.worldX, pos.iy, curState.playerFaction);
+            const elev = enemy ? enemy.elevation : this.detectClickElevation(curState, pos.worldX, pos.iy);
+            issueRightClickOrder(
               curState,
+              curState.playerFaction,
               pos.worldX,
-              pos.iy,
-              curState.playerFaction === 'healthy' ? 'infected' : 'healthy',
+              enemy ? enemy.id : null,
+              elev,
             );
-            issueRightClickOrder(curState, curState.playerFaction, pos.worldX, enemy ? enemy.id : null);
             this.cb.onHudDirty();
           }
         }, 380);
@@ -455,10 +499,11 @@ export class InputController {
         if (this.touchMoved) {
           const dx = t.clientX - this.touchLastX;
           this.touchLastX = t.clientX;
+          const state = this.cb.getState();
           const cam = this.cb.getCamera();
           const viewSpan = VIEW_W / cam.zoom;
           const pxPerClient = viewSpan / Math.max(1, this.canvas.getBoundingClientRect().width);
-          cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x - dx * pxPerClient));
+          cam.x = Math.max(0, Math.min(state.worldWidth - viewSpan, cam.x - dx * pxPerClient));
         }
       },
       { passive: false },
@@ -502,13 +547,15 @@ export class InputController {
         }
 
         if (this.touchOrderMode && state.playerFaction) {
-          const enemy = this.findUnitAt(
+          const enemy = this.findHostileUnitAt(state, pos.worldX, pos.iy, state.playerFaction);
+          const elev = enemy ? enemy.elevation : this.detectClickElevation(state, pos.worldX, pos.iy);
+          issueRightClickOrder(
             state,
+            state.playerFaction,
             pos.worldX,
-            pos.iy,
-            state.playerFaction === 'healthy' ? 'infected' : 'healthy',
+            enemy ? enemy.id : null,
+            elev,
           );
-          issueRightClickOrder(state, state.playerFaction, pos.worldX, enemy ? enemy.id : null);
           this.touchOrderMode = false;
           this.cb.onHudDirty();
           return;
@@ -521,15 +568,28 @@ export class InputController {
     );
   }
 
+  private detectClickElevation(state: WorldState, worldX: number, iy: number): ElevationLayer {
+    if (
+      state.canterlotBase &&
+      worldX >= MOUNTAIN_LEFT_X - 24 &&
+      worldX <= MOUNTAIN_RIGHT_X + 24 &&
+      iy < ROAD_TOP_Y - 14
+    ) {
+      return 'mountain';
+    }
+    return 'valley';
+  }
+
   private tryClickEdgeAlert(clientX: number, clientY: number): boolean {
     const rect = this.canvas.getBoundingClientRect();
     const nx = (clientX - rect.left) / Math.max(1, rect.width);
     const ny = (clientY - rect.top) / Math.max(1, rect.height);
+    const state = this.cb.getState();
     for (const box of this.cb.getEdgeAlerts()) {
       if (nx >= box.x && nx <= box.x + box.w && ny >= box.y && ny <= box.y + box.h) {
         const cam = this.cb.getCamera();
         const viewSpan = VIEW_W / cam.zoom;
-        cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, box.targetWorldX - viewSpan * 0.5));
+        cam.x = Math.max(0, Math.min(state.worldWidth - viewSpan, box.targetWorldX - viewSpan * 0.5));
         return true;
       }
     }
@@ -542,21 +602,23 @@ export class InputController {
   }
 
   private setZoom(next: 1 | 2): void {
+    const state = this.cb.getState();
     const cam = this.cb.getCamera();
     const oldSpan = VIEW_W / cam.zoom;
     const center = cam.x + oldSpan * 0.5;
     cam.zoom = next;
     const newSpan = VIEW_W / cam.zoom;
-    cam.x = Math.max(0, Math.min(WORLD_WIDTH - newSpan, center - newSpan * 0.5));
+    cam.x = Math.max(0, Math.min(state.worldWidth - newSpan, center - newSpan * 0.5));
     this.cb.onHudDirty();
   }
 
   private panCameraFromMinimap(clientX: number): void {
     const rect = this.minimap.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const state = this.cb.getState();
     const cam = this.cb.getCamera();
     const viewSpan = VIEW_W / cam.zoom;
-    cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, nx * WORLD_WIDTH - viewSpan * 0.5));
+    cam.x = Math.max(0, Math.min(state.worldWidth - viewSpan, nx * state.worldWidth - viewSpan * 0.5));
   }
 
   private handleSingleClickInspect(
@@ -578,14 +640,25 @@ export class InputController {
       return;
     }
 
-    // Widened Build Node & Tall Tower hitbox (covers watchtowers & pyre beacons cleanly!)
+    // Elevation-aware Build Node & Tall Tower hitbox (picks closest vertical match across Mountain & Valley!)
+    let bestNode: WorldState['buildNodes'][number] | null = null;
+    let bestNodeDist = Infinity;
     for (const node of state.buildNodes) {
-      if (Math.abs(node.x - worldX) <= 26 && iy >= ROAD_TOP_Y - 72 && iy <= ROAD_TOP_Y + 26) {
-        if (!additive) for (const u of state.units) u.selected = false;
-        state.selectedNodeId = node.id;
-        state.inspected = { kind: 'node', id: node.id };
-        return;
+      const elevY = getElevationOffsetY(node.elevation, node.x);
+      const baseY = ROAD_TOP_Y - elevY;
+      if (Math.abs(node.x - worldX) <= 28 && iy >= baseY - 72 && iy <= baseY + 26) {
+        const d = Math.hypot(node.x - worldX, baseY - 22 - iy);
+        if (d < bestNodeDist) {
+          bestNodeDist = d;
+          bestNode = node;
+        }
       }
+    }
+    if (bestNode) {
+      if (!additive) for (const u of state.units) u.selected = false;
+      state.selectedNodeId = bestNode.id;
+      state.inspected = { kind: 'node', id: bestNode.id };
+      return;
     }
 
     for (const civ of state.civilians) {
@@ -621,9 +694,19 @@ export class InputController {
       state.inspected = { kind: 'base', id: 1 };
       return;
     }
-    if (Math.abs(INFECTED_BASE_X - worldX) <= 46 && iy > 90 && iy < 260) {
+    if (Math.abs(state.infectedBase.x - worldX) <= 46 && iy > 90 && iy < 260) {
       state.selectedNodeId = null;
       state.inspected = { kind: 'base', id: 2 };
+      return;
+    }
+    if (
+      state.canterlotBase &&
+      Math.abs(state.canterlotBase.x - worldX) <= 48 &&
+      iy > 25 &&
+      iy < 210
+    ) {
+      state.selectedNodeId = null;
+      state.inspected = { kind: 'base', id: 3 };
       return;
     }
 
@@ -634,11 +717,36 @@ export class InputController {
     state.inspected = { kind: null, id: 0 };
   }
 
+  private findHostileUnitAt(
+    state: WorldState,
+    worldX: number,
+    iy: number,
+    actorFaction: PlayableFaction,
+  ) {
+    let best = null;
+    let bestDist = Infinity;
+    for (const u of state.units) {
+      if (u.hp <= 0) continue;
+      if (!areFactionsHostile(state, actorFaction, u.faction)) continue;
+      const spec = UNIT_SPECS[u.kind];
+      const centerOffY = u.kind === 'apex_chimera' ? 26 : spec.isHero ? 18 : 13;
+      const elevY = getElevationOffsetY(u.elevation, u.x);
+      const uy = zToScreenY(u.z) - u.altitude - elevY - centerOffY;
+      const hitRadius = spec.radius + (u.kind === 'apex_chimera' ? 16 : 12);
+      const d = Math.hypot(u.x - worldX, uy - iy);
+      if (d <= hitRadius && d < bestDist) {
+        bestDist = d;
+        best = u;
+      }
+    }
+    return best;
+  }
+
   private findUnitAt(
     state: WorldState,
     worldX: number,
     iy: number,
-    factionFilter: 'healthy' | 'infected' | null,
+    factionFilter: PlayableFaction | null,
   ) {
     let best = null;
     let bestDist = Infinity;
@@ -647,7 +755,8 @@ export class InputController {
       if (factionFilter && u.faction !== factionFilter) continue;
       const spec = UNIT_SPECS[u.kind];
       const centerOffY = u.kind === 'apex_chimera' ? 26 : spec.isHero ? 18 : 13;
-      const uy = zToScreenY(u.z) - u.altitude - centerOffY;
+      const elevY = getElevationOffsetY(u.elevation, u.x);
+      const uy = zToScreenY(u.z) - u.altitude - elevY - centerOffY;
       const hitRadius = spec.radius + (u.kind === 'apex_chimera' ? 16 : 12);
       const d = Math.hypot(u.x - worldX, uy - iy);
       if (d <= hitRadius && d < bestDist) {
@@ -662,6 +771,7 @@ export class InputController {
    * Smooth frame-based camera keyboard panning (works even during Tactical Pause!).
    */
   updateCamera(dt: number): void {
+    const state = this.cb.getState();
     const cam = this.cb.getCamera();
     const viewSpan = VIEW_W / cam.zoom;
     const speed = cam.zoom === 2 ? 320 : 480;
@@ -670,7 +780,7 @@ export class InputController {
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) move -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) move += 1;
     if (move !== 0) {
-      cam.x = Math.max(0, Math.min(WORLD_WIDTH - viewSpan, cam.x + move * speed * dt));
+      cam.x = Math.max(0, Math.min(state.worldWidth - viewSpan, cam.x + move * speed * dt));
     }
   }
 }

@@ -1,4 +1,4 @@
-import { BIOME_REFUGIO_END, UNIT_SPECS } from '../core/constants';
+import { UNIT_SPECS } from '../core/constants';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
 import { emitSound, pushChronicle, pushThreatAlert, spawnUnit } from '../core/state';
@@ -17,34 +17,44 @@ import {
 
 /**
  * Updates live Viral Load incubation on healthy ponies, coughing symptoms,
- * live grotesque transformations into hostile Infected, and corpse decay / reanimation.
+ * live grotesque transformations into hostile Infected, Canterlot mask filtration,
+ * and corpse decay / reanimation.
  */
 export function updateContagionAndCorpses(
   state: WorldState,
   dt: number,
   rng: SeededRng,
 ): void {
-  // 1. Live viral progression on healthy units
+  // 1. Live viral progression on healthy units & active mask filtration on Canterlot elites
   for (let i = state.units.length - 1; i >= 0; i--) {
     const u = state.units[i]!;
-    if (u.hp <= 0 || u.faction !== 'healthy') continue;
+    if (u.hp <= 0) continue;
+
+    if (u.faction === 'canterlot') {
+      if (u.viralLoad > 0) {
+        u.viralLoad = Math.max(0, u.viralLoad - 4.0 * dt);
+      }
+      continue;
+    }
+
+    if (u.faction !== 'healthy') continue;
 
     const lit = isLitAt(state, u.x);
     const res = getViralResistance(u);
 
-    // Environmental exposure: Spore Rain ONLY outside Sanctuary cover (x > 1100), mitigated by light!
-    const myc = getMyceliumAt(state, u.x);
+    // Environmental exposure: Spore Rain ONLY outside Sanctuary cover, mitigated by light!
+    const myc = u.elevation === 'valley' ? getMyceliumAt(state, u.x) : 0;
     let envViralRate = 0;
     if (myc > 0.35 && u.altitude < 16) {
       envViralRate += myc * 1.35 * (lit ? 0.5 : 1.0);
     }
-    if (state.weather === 'spore_rain' && u.x > BIOME_REFUGIO_END - 60) {
+    if (state.weather === 'spore_rain' && u.x > state.biomeRefugioEnd - 60) {
       envViralRate += 0.95 * state.weatherIntensity * (lit ? 0.3 : 1.0);
     }
 
     if (envViralRate > 0) {
       u.viralLoad = Math.min(100, u.viralLoad + envViralRate * res * dt);
-    } else if (u.viralLoad > 0 && u.viralLoad < 34 && (u.x < BIOME_REFUGIO_END || lit)) {
+    } else if (u.viralLoad > 0 && u.viralLoad < 34 && (u.x < state.biomeRefugioEnd || lit)) {
       // Natural immune recovery of mild exposure (<34%) inside safe/lit areas!
       u.viralLoad = Math.max(0, u.viralLoad - 1.0 * dt);
     }
@@ -66,6 +76,7 @@ export function updateContagionAndCorpses(
             x: u.x + u.facing * 8,
             y: u.altitude + 14,
             z: u.z,
+            elevation: u.elevation,
             vx: u.facing * rng.range(12, 28),
             vy: rng.range(10, 26),
             size: 2,
@@ -90,7 +101,7 @@ export function updateContagionAndCorpses(
         u.speechGlyph = '☠';
         u.speechTimer = 2.0;
         emitSound(state, 'mutation', u.x, 1.0);
-        spawnFloatingText(state, u.x, 28, '¡MUTACIÓN!', PAL.bloodBright, 1.6);
+        spawnFloatingText(state, u.x, 28, '¡MUTACIÓN!', PAL.bloodBright, 1.6, u.elevation);
         pushThreatAlert(state, u.x, 'MUTACIÓN EN VIVO', 'horror', 5.0);
         pushChronicle(
           state,
@@ -108,6 +119,7 @@ export function updateContagionAndCorpses(
           x: u.x + rng.range(-6, 6),
           y: u.altitude + rng.range(6, 18),
           z: u.z,
+          elevation: u.elevation,
           vx: rng.range(-36, 36),
           vy: rng.range(24, 65),
           size: 2,
@@ -135,6 +147,7 @@ export function updateContagionAndCorpses(
           x: c.x + rng.range(-6, 6),
           y: 5,
           z: c.z,
+          elevation: c.elevation,
           vx: rng.range(-7, 7),
           vy: rng.range(20, 46),
           size: 2,
@@ -146,7 +159,7 @@ export function updateContagionAndCorpses(
         });
       }
       if (c.burnedTimer <= 0) {
-        spawnDecal(state, c.x, c.z, 'scorch', 9, rng);
+        spawnDecal(state, c.x, c.z, 'scorch', 9, rng, c.elevation);
         state.corpses.splice(i, 1);
       }
       continue;
@@ -158,9 +171,10 @@ export function updateContagionAndCorpses(
       continue;
     }
 
-    // Healthy pony corpses lying on unlit mycelium slowly reanimate!
+    // Healthy pony corpses lying on unlit valley mycelium slowly reanimate!
     if (
       c.faction === 'healthy' &&
+      c.elevation === 'valley' &&
       c.tribe !== 'fauna' &&
       !isLitAt(state, c.x) &&
       infPop < state.infectedEco.populationCap
@@ -168,7 +182,7 @@ export function updateContagionAndCorpses(
       const myc = getMyceliumAt(state, c.x);
       let reanimRate = 0;
       if (myc > 0.32) reanimRate += 3.0 * myc;
-      if (state.weather === 'spore_rain' && c.x > BIOME_REFUGIO_END) reanimRate += 1.8;
+      if (state.weather === 'spore_rain' && c.x > state.biomeRefugioEnd) reanimRate += 1.8;
       if (state.isNight) reanimRate *= 1.25;
 
       if (reanimRate > 0) {
@@ -178,6 +192,7 @@ export function updateContagionAndCorpses(
             x: c.x + rng.range(-5, 5),
             y: 6,
             z: c.z,
+            elevation: c.elevation,
             vx: rng.range(-16, 16),
             vy: rng.range(18, 42),
             size: 2,
@@ -197,12 +212,13 @@ export function updateContagionAndCorpses(
                 : 'erratic';
           const risen = spawnUnit(state, risenKind, c.x, rng, {
             z: c.z,
+            elevation: c.elevation,
             alerted: true,
             stance: 'advance',
           });
           risen.hp = Math.round(risen.maxHp * 0.62);
-          spawnGoreBurst(state, c.x, 8, c.z, 12, rng, true);
-          spawnFloatingText(state, c.x, 22, '¡REANIMADO!', PAL.bileLight, 1.3);
+          spawnGoreBurst(state, c.x, 8, c.z, 12, rng, true, c.elevation);
+          spawnFloatingText(state, c.x, 22, '¡REANIMADO!', PAL.bileLight, 1.3, c.elevation);
           emitSound(state, 'mutation', c.x, 0.75);
           state.corpses.splice(i, 1);
         }
@@ -226,12 +242,15 @@ function completeLiveMutation(state: WorldState, victim: CombatUnit, rng: Seeded
   state.stats.healthyLost += 1;
   state.stats.liveMutations += 1;
 
-  spawnGoreBurst(state, victim.x, victim.altitude + 12, victim.z, 24, rng, true);
-  spawnDecal(state, victim.x, victim.z, 'viscera', 13, rng);
-  addMyceliumAt(state, victim.x, 0.1, 45);
+  spawnGoreBurst(state, victim.x, victim.altitude + 12, victim.z, 24, rng, true, victim.elevation);
+  spawnDecal(state, victim.x, victim.z, 'viscera', 13, rng, victim.elevation);
+  if (victim.elevation === 'valley') {
+    addMyceliumAt(state, victim.x, 0.1, 45);
+  }
 
   const mutant = spawnUnit(state, newKind, victim.x, rng, {
     z: victim.z,
+    elevation: victim.elevation,
     alerted: true,
     stance: 'advance',
     name: `${victim.name} (Mutado)`,
@@ -240,7 +259,7 @@ function completeLiveMutation(state: WorldState, victim: CombatUnit, rng: Seeded
   mutant.frenzyTimer = 3.0;
 
   applyMoraleDeltaNear(state, victim.x, 180, 'healthy', -12);
-  if (victim.x < BIOME_REFUGIO_END) {
+  if (victim.x < state.biomeRefugioEnd && victim.elevation === 'valley') {
     state.bunker.alarmTimer = Math.max(state.bunker.alarmTimer, 10);
     pushThreatAlert(state, victim.x, 'BROTE EN REFUGIO', 'horror', 6.0);
     pushChronicle(

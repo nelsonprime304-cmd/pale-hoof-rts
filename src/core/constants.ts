@@ -3,7 +3,10 @@ import type {
   AbilityId,
   AbilitySpec,
   BiomeId,
+  CanterlotTowerKind,
+  CanterlotUnitKind,
   DifficultyId,
+  ElevationLayer,
   HealthyTowerKind,
   HealthyUnitKind,
   InfectedTowerKind,
@@ -19,10 +22,23 @@ import type {
 export const VIEW_W = 640;
 export const VIEW_H = 360;
 
-// Giant 3-biome horizontal diorama dimensions
+// Classic 2-way diorama dimensions (3600px) & Expanded 3-way Peñón de Canterlot dimensions (4400px)
 export const WORLD_WIDTH = 3600;
 export const BIOME_REFUGIO_END = 1160;
 export const BIOME_DESIERTO_END = 2440;
+
+export const CANTERLOT_WORLD_WIDTH = 4400;
+export const CANTERLOT_REFUGIO_END = 1200;
+export const CANTERLOT_DESIERTO_END = 3160;
+export const CANTERLOT_INFECTED_BASE_X = 4176;
+
+// Elevated Central Mountain ("La Aguja de Canterlot") with ONE single stone entrance ramp!
+export const RAMP_FOOT_X = 1760;
+export const RAMP_TOP_X = 1910;
+export const MOUNTAIN_LEFT_X = 1860;
+export const MOUNTAIN_RIGHT_X = 2560;
+export const MOUNTAIN_BASE_X = 2445;
+export const MOUNTAIN_ELEVATION_PX = 66;
 
 // Vertical diorama layout in internal pixel coordinates (0..360)
 export const SKY_HORIZON_Y = 178;
@@ -37,8 +53,8 @@ export const BUNKER_X = 96;
 export const HEALTHY_BASE_X = 224;
 export const INFECTED_BASE_X = 3376;
 
-export const MYCELIUM_SEGMENTS = 120; // 30px per segment across 3600px
-export const MYCELIUM_SEG_WIDTH = WORLD_WIDTH / MYCELIUM_SEGMENTS;
+export const MYCELIUM_SEGMENTS = 120; // Classic 120 segments (30px each)
+export const MYCELIUM_SEG_WIDTH = 30;
 
 // Day/Night cycle length in seconds (full day + night = 150s)
 export const DAY_CYCLE_SECONDS = 150;
@@ -53,15 +69,74 @@ export function zToScreenY(z: number): number {
   return Math.round(ROAD_TOP_Y + Math.max(0, Math.min(1, z)) * (ROAD_BOT_Y - ROAD_TOP_Y));
 }
 
-export const BUILD_NODE_LAYOUT: ReadonlyArray<{ x: number; biome: BiomeId; label: string }> = [
-  { x: 540, biome: 'refugio', label: 'Puerta Interior del Refugio' },
-  { x: 920, biome: 'refugio', label: 'Perímetro de Cuarentena Oeste' },
-  { x: 1320, biome: 'desierto', label: 'Barranco de Ceniza' },
-  { x: 1680, biome: 'desierto', label: 'Cruce del Caravasar' },
-  { x: 1960, biome: 'desierto', label: 'Duna del Osario' },
-  { x: 2300, biome: 'desierto', label: 'Frontera del Desierto Este' },
-  { x: 2680, biome: 'nido', label: 'Arcos Quebrados' },
-  { x: 3040, biome: 'nido', label: 'Atrio del Nido' },
+export interface BuildNodeLayoutItem {
+  x: number;
+  biome: BiomeId;
+  elevation: ElevationLayer;
+  label: string;
+  legacyKind?: CanterlotTowerKind;
+  isDesertRelic?: boolean;
+}
+
+export const BUILD_NODE_LAYOUT: ReadonlyArray<BuildNodeLayoutItem> = [
+  { x: 540, biome: 'refugio', elevation: 'valley', label: 'Puerta Interior del Refugio' },
+  { x: 920, biome: 'refugio', elevation: 'valley', label: 'Perímetro de Cuarentena Oeste' },
+  { x: 1320, biome: 'desierto', elevation: 'valley', label: 'Barranco de Ceniza' },
+  { x: 1680, biome: 'desierto', elevation: 'valley', label: 'Cruce del Caravasar' },
+  { x: 1960, biome: 'desierto', elevation: 'valley', label: 'Duna del Osario' },
+  { x: 2300, biome: 'desierto', elevation: 'valley', label: 'Frontera del Desierto Este' },
+  { x: 2680, biome: 'nido', elevation: 'valley', label: 'Arcos Quebrados' },
+  { x: 3040, biome: 'nido', elevation: 'valley', label: 'Atrio del Nido' },
+];
+
+export const CANTERLOT_BUILD_NODE_LAYOUT: ReadonlyArray<BuildNodeLayoutItem> = [
+  // Valley Refugio -> Expanded Desert -> Nest nodes
+  { x: 540, biome: 'refugio', elevation: 'valley', label: 'Puerta Interior del Refugio' },
+  { x: 950, biome: 'refugio', elevation: 'valley', label: 'Perímetro de Cuarentena Oeste' },
+  { x: 1340, biome: 'desierto', elevation: 'valley', label: 'Barranco de Ceniza' },
+  {
+    x: 1560,
+    biome: 'desierto',
+    elevation: 'valley',
+    label: 'Reliquia Enterrada Oeste (Canterlot)',
+    legacyKind: 'desert_obelisk',
+    isDesertRelic: true,
+  },
+  { x: 2140, biome: 'desierto', elevation: 'valley', label: 'Paso bajo el Peñón' },
+  {
+    x: 2740,
+    biome: 'desierto',
+    elevation: 'valley',
+    label: 'Reliquia Enterrada Este (Canterlot)',
+    legacyKind: 'desert_obelisk',
+    isDesertRelic: true,
+  },
+  { x: 2980, biome: 'desierto', elevation: 'valley', label: 'Frontera del Desierto Este' },
+  { x: 3440, biome: 'nido', elevation: 'valley', label: 'Arcos Quebrados' },
+  { x: 3820, biome: 'nido', elevation: 'valley', label: 'Atrio del Nido' },
+
+  // Elevated Mountain Summit — Inherited Day-0 Canterlot Legacy Infrastructure (ONE single entrance!)
+  {
+    x: 1965,
+    biome: 'aguja',
+    elevation: 'mountain',
+    label: 'Boca de la Rampa · Portón de Oro Negro',
+    legacyKind: 'canterlot_gate',
+  },
+  {
+    x: 2125,
+    biome: 'aguja',
+    elevation: 'mountain',
+    label: 'Terraza Solar · Obelisco Heredado',
+    legacyKind: 'solar_obelisk',
+  },
+  {
+    x: 2290,
+    biome: 'aguja',
+    elevation: 'mountain',
+    label: 'Cámara Sellada · Relicario Real',
+    legacyKind: 'relic_vault',
+  },
 ];
 
 export const MINERAL_VEIN_LAYOUT: ReadonlyArray<{ x: number; z: number; amber: number }> = [
@@ -69,6 +144,13 @@ export const MINERAL_VEIN_LAYOUT: ReadonlyArray<{ x: number; z: number; amber: n
   { x: 1760, z: 0.72, amber: 540 },
   { x: 2040, z: 0.25, amber: 540 },
   { x: 2230, z: 0.75, amber: 460 },
+];
+
+export const CANTERLOT_MINERAL_VEIN_LAYOUT: ReadonlyArray<{ x: number; z: number; amber: number }> = [
+  { x: 1430, z: 0.24, amber: 480 },
+  { x: 1960, z: 0.74, amber: 560 },
+  { x: 2440, z: 0.28, amber: 560 },
+  { x: 2880, z: 0.72, amber: 480 },
 ];
 
 export const NEST_BONK_WALL_XS = [2760, 2940, 3130, 3260] as const;
@@ -95,6 +177,15 @@ export const INFECTED_UNIT_ORDER: readonly InfectedUnitKind[] = [
   'apex_chimera',
 ];
 
+export const CANTERLOT_UNIT_ORDER: readonly CanterlotUnitKind[] = [
+  'solar_halberdier',
+  'vault_marksman',
+  'royal_seraph',
+  'reliquary_keeper',
+  'marble_sentinel',
+  'spire_commander',
+];
+
 export const HEALTHY_TOWER_ORDER: readonly HealthyTowerKind[] = [
   'barricade',
   'watchtower',
@@ -109,6 +200,13 @@ export const INFECTED_TOWER_ORDER: readonly InfectedTowerKind[] = [
   'brood_burrow',
   'spore_stalk',
   'siege_hive',
+];
+
+export const CANTERLOT_TOWER_ORDER: readonly CanterlotTowerKind[] = [
+  'canterlot_gate',
+  'solar_obelisk',
+  'relic_vault',
+  'desert_obelisk',
 ];
 
 export const UNIT_SPECS: Record<UnitKind, UnitSpec> = {
@@ -586,6 +684,186 @@ export const UNIT_SPECS: Record<UnitKind, UnitSpec> = {
     rupturesOnDeath: true,
     fearAura: 26,
   },
+
+  // ======================= CANTERLOT REMNANTS (ELITE QUALITY, SMALL NUMBERS) =======================
+  solar_halberdier: {
+    kind: 'solar_halberdier',
+    faction: 'canterlot',
+    name: 'Alabardero Solar',
+    shortName: 'Alabardero',
+    tribe: 'earth',
+    stageLabel: 'Guardia Real · Élite',
+    role: 'Vanguardia de placas doradas: gran armadura, barrido solar (2 objetivos) y cauterización.',
+    description:
+      'Veterano de la Guardia de Canterlot tras máscara de peste áurea. Sostiene la rampa única contra hordas enteras e incinera cadáveres con su alabarda consagrada.',
+    hotkey: '1',
+    costPrimary: 145,
+    costSecondary: 15,
+    trainTime: 3.4,
+    unlockPhase: 1,
+    maxHp: 430,
+    armor: 13,
+    speed: 44,
+    attackDamage: 42,
+    attackRange: 28,
+    attackCooldown: 0.96,
+    armorPen: 12,
+    viralInflict: 0,
+    sightRange: 190,
+    radius: 12,
+    biomassValue: 62,
+    moraleAura: 12,
+    lightRadius: 68,
+  },
+  vault_marksman: {
+    kind: 'vault_marksman',
+    faction: 'canterlot',
+    name: 'Tirador de la Bóveda',
+    shortName: 'Tirador',
+    tribe: 'unicorn',
+    stageLabel: 'Custodio · Francotirador',
+    role: 'Virotes de plata solar de largo alcance: perfora armadura pesada y derriba aéreos.',
+    description:
+      'Unicornio real armado con ballesta arcana de Canterlot. Sus disparos cauterizantes perforan armaduras de Colosos y barren el cielo desde la cima de la Aguja.',
+    hotkey: '2',
+    costPrimary: 160,
+    costSecondary: 30,
+    trainTime: 3.6,
+    unlockPhase: 1,
+    maxHp: 235,
+    armor: 6,
+    speed: 45,
+    attackDamage: 46,
+    attackRange: 238,
+    attackCooldown: 1.18,
+    armorPen: 18,
+    viralInflict: 0,
+    sightRange: 265,
+    radius: 11,
+    biomassValue: 58,
+    canHitAir: true,
+    lightRadius: 72,
+  },
+  royal_seraph: {
+    kind: 'royal_seraph',
+    faction: 'canterlot',
+    name: 'Serafín Real',
+    shortName: 'Serafín',
+    tribe: 'pegasus',
+    stageLabel: 'Guardia Alada · Élite',
+    role: 'Pegaso pesado de élite: salta los riscos de la Aguja y domina el cielo con picadas.',
+    description:
+      'Escolta aéreo acorazado en bronce y terciopelo burdeos. Desciende desde el Peñón ignorando la rampa para cazar Polillas, Acechadores y objetivos de retaguardia.',
+    hotkey: '3',
+    costPrimary: 185,
+    costSecondary: 45,
+    trainTime: 4.0,
+    unlockPhase: 1,
+    isFlying: true,
+    maxHp: 320,
+    armor: 9,
+    speed: 84,
+    attackDamage: 48,
+    attackRange: 34,
+    attackCooldown: 0.98,
+    armorPen: 16,
+    viralInflict: 0,
+    sightRange: 275,
+    radius: 12,
+    biomassValue: 68,
+    canHitAir: true,
+    lightRadius: 74,
+  },
+  reliquary_keeper: {
+    kind: 'reliquary_keeper',
+    faction: 'canterlot',
+    name: 'Custodio Relicario',
+    shortName: 'Relicario',
+    tribe: 'unicorn',
+    stageLabel: 'Sacerdote · Soporte',
+    role: 'Cura a la élite (+38 HP), purga contagio y acelera la cadencia de ataque aliada.',
+    description:
+      'Portador de un incensario reliquia del Día Cero. Mantiene intacto el reducido destacamento de Canterlot, incinera restos y potencia el fervor de los suyos.',
+    hotkey: '4',
+    costPrimary: 165,
+    costSecondary: 40,
+    trainTime: 3.8,
+    unlockPhase: 1,
+    maxHp: 270,
+    armor: 7,
+    speed: 45,
+    attackDamage: 22,
+    attackRange: 132,
+    attackCooldown: 1.0,
+    armorPen: 10,
+    viralInflict: 0,
+    sightRange: 215,
+    radius: 11,
+    biomassValue: 64,
+    canHeal: true,
+    moraleAura: 16,
+    lightRadius: 105,
+  },
+  marble_sentinel: {
+    kind: 'marble_sentinel',
+    faction: 'canterlot',
+    name: 'Centinela de Mármol',
+    shortName: 'Centinela',
+    tribe: 'golem',
+    stageLabel: 'Reliquia · Asedio',
+    role: 'Autómata 100% inmune al virus: enorme blindaje y daño masivo (×1.6) a estructuras.',
+    description:
+      'Antigua armadura-gólem despertada de las cámaras de Canterlot. Completamente inmune al contagio y al miedo; avanza demoliendo muros, colmenas y bases.',
+    hotkey: '5',
+    costPrimary: 220,
+    costSecondary: 65,
+    trainTime: 4.6,
+    unlockPhase: 2,
+    maxHp: 690,
+    armor: 16,
+    speed: 36,
+    attackDamage: 64,
+    attackRange: 34,
+    attackCooldown: 1.32,
+    armorPen: 22,
+    viralInflict: 0,
+    sightRange: 185,
+    radius: 15,
+    biomassValue: 40,
+    lightRadius: 80,
+  },
+  spire_commander: {
+    kind: 'spire_commander',
+    faction: 'canterlot',
+    name: 'Comandante de la Aguja',
+    shortName: 'Comandante',
+    tribe: 'unicorn',
+    stageLabel: 'Héroe Ápex · Canterlot',
+    role: 'Soberano blindado de la Aguja: faro perpetuo, lanza solar perforante y Juicio [R].',
+    description:
+      'Último alto oficial de la Guardia Real de Canterlot. Su mera presencia rompe la noche y su Juicio de la Aguja [R] desciende un pilar solar devastador sobre el valle.',
+    hotkey: '6',
+    costPrimary: 290,
+    costSecondary: 115,
+    trainTime: 6.2,
+    unlockPhase: 2,
+    isHero: true,
+    maxHp: 980,
+    armor: 15,
+    speed: 48,
+    attackDamage: 84,
+    attackRange: 210,
+    attackCooldown: 1.24,
+    armorPen: 26,
+    viralInflict: 0,
+    sightRange: 280,
+    radius: 16,
+    biomassValue: 130,
+    canHitAir: true,
+    canHeal: true,
+    moraleAura: 30,
+    lightRadius: 165,
+  },
 };
 
 export const TOWER_SPECS: Record<TowerKind, TowerSpec> = {
@@ -789,6 +1067,86 @@ export const TOWER_SPECS: Record<TowerKind, TowerSpec> = {
     lightRadius: 32,
     isSiege: true,
   },
+
+  // ======================= CANTERLOT LEGACY STRUCTURES & DESERT RELICS =======================
+  canterlot_gate: {
+    kind: 'canterlot_gate',
+    faction: 'canterlot',
+    name: 'Portón de Oro Negro (Heredado)',
+    shortName: 'Portón Real',
+    description: 'Única puerta blindada del Peñón de Canterlot. Bloquea el paso terrestre y abrasa con púas solares a los asaltantes.',
+    hotkey: '1',
+    costPrimary: 150,
+    costSecondary: 40,
+    unlockPhase: 1,
+    maxHp: 2200,
+    armor: 14,
+    attackDamage: 28,
+    attackRange: 44,
+    attackCooldown: 0.95,
+    canHitAir: false,
+    isWall: true,
+    incinerateRadius: 75,
+    lightRadius: 110,
+  },
+  solar_obelisk: {
+    kind: 'solar_obelisk',
+    faction: 'canterlot',
+    name: 'Obelisco Solar Heredado',
+    shortName: 'Obelisco',
+    description: 'Monolito de mármol y oro del Día Cero. Proyecta luz perpetua y dispara lanzas solares perforantes a tierra y aire.',
+    hotkey: '2',
+    costPrimary: 160,
+    costSecondary: 50,
+    unlockPhase: 1,
+    maxHp: 820,
+    armor: 10,
+    attackDamage: 54,
+    attackRange: 285,
+    attackCooldown: 1.15,
+    canHitAir: true,
+    incinerateRadius: 120,
+    lightRadius: 195,
+  },
+  relic_vault: {
+    kind: 'relic_vault',
+    faction: 'canterlot',
+    name: 'Cámara del Relicario (Heredada)',
+    shortName: 'Cámara',
+    description: 'Bóveda sellada de Canterlot: genera Oro/Éter extra, sana a los defensores de la cima y repara lentamente el Portón.',
+    hotkey: '3',
+    costPrimary: 170,
+    costSecondary: 55,
+    unlockPhase: 1,
+    maxHp: 900,
+    armor: 10,
+    attackDamage: 0,
+    attackRange: 240,
+    attackCooldown: 1.0,
+    canHitAir: false,
+    healRate: 18,
+    purgeRate: 28,
+    lightRadius: 140,
+  },
+  desert_obelisk: {
+    kind: 'desert_obelisk',
+    faction: 'canterlot',
+    name: 'Obelisco Reliquia del Desierto',
+    shortName: 'Reliquia',
+    description: 'Antiguo obelisco de Canterlot enterrado en el Desierto. Al reactivarlo defiende el valle, ilumina la noche y aporta +1.2 Éter/s.',
+    hotkey: '1',
+    costPrimary: 120,
+    costSecondary: 35,
+    unlockPhase: 1,
+    maxHp: 740,
+    armor: 9,
+    attackDamage: 46,
+    attackRange: 245,
+    attackCooldown: 1.2,
+    canHitAir: true,
+    incinerateRadius: 110,
+    lightRadius: 175,
+  },
 };
 
 export const ABILITY_SPECS: Record<AbilityId, AbilitySpec> = {
@@ -870,6 +1228,45 @@ export const ABILITY_SPECS: Record<AbilityId, AbilitySpec> = {
     needsTargetX: true,
     radius: 155,
   },
+  gate_seal: {
+    id: 'gate_seal',
+    faction: 'canterlot',
+    name: 'Sello del Portón Real',
+    shortName: 'Sello Portón',
+    hotkey: 'Q',
+    description: 'Repara y consagra las estructuras heredadas de la Montaña (+450 HP) y barre la rampa con fuego solar.',
+    costPrimary: 45,
+    costSecondary: 0,
+    cooldown: 20,
+    needsTargetX: false,
+    radius: 260,
+  },
+  relic_barrage: {
+    id: 'relic_barrage',
+    faction: 'canterlot',
+    name: 'Lluvia de Reliquias',
+    shortName: 'Lanzas Oro',
+    hotkey: 'W',
+    description: 'Descarga desde la Aguja 5 lanzas doradas perforantes que incineran cadáveres y túneles subterráneos.',
+    costPrimary: 75,
+    costSecondary: 25,
+    cooldown: 22,
+    needsTargetX: true,
+    radius: 145,
+  },
+  spire_deploy: {
+    id: 'spire_deploy',
+    faction: 'canterlot',
+    name: 'Despliegue de la Aguja',
+    shortName: 'Despliegue',
+    hotkey: 'E',
+    description: 'Teletransporta tu escuadrón de élite al sector elegido del Desierto (o de vuelta a la cima de la Aguja).',
+    costPrimary: 60,
+    costSecondary: 20,
+    cooldown: 24,
+    needsTargetX: true,
+    radius: 110,
+  },
 };
 
 export const SCENARIO_CONFIGS: Record<
@@ -883,6 +1280,8 @@ export const SCENARIO_CONFIGS: Record<
     healthySecondary: number;
     infectedPrimary: number;
     infectedSecondary: number;
+    canterlotPrimary: number;
+    canterlotSecondary: number;
     initialWeather: 'clear' | 'sandstorm' | 'spore_rain';
   }
 > = {
@@ -895,6 +1294,8 @@ export const SCENARIO_CONFIGS: Record<
     healthySecondary: 50,
     infectedPrimary: 150,
     infectedSecondary: 36,
+    canterlotPrimary: 280,
+    canterlotSecondary: 95,
     initialWeather: 'clear',
   },
   blood_moon_siege: {
@@ -906,6 +1307,8 @@ export const SCENARIO_CONFIGS: Record<
     healthySecondary: 100,
     infectedPrimary: 240,
     infectedSecondary: 85,
+    canterlotPrimary: 400,
+    canterlotSecondary: 165,
     initialWeather: 'sandstorm',
   },
   total_collapse: {
@@ -917,6 +1320,8 @@ export const SCENARIO_CONFIGS: Record<
     healthySecondary: 185,
     infectedPrimary: 365,
     infectedSecondary: 170,
+    canterlotPrimary: 540,
+    canterlotSecondary: 240,
     initialWeather: 'spore_rain',
   },
 };
@@ -992,6 +1397,21 @@ export const INFECTED_NAMES = [
   'Pulso Fúngico',
 ] as const;
 
+export const CANTERLOT_NAMES = [
+  'Custodio Aurelio',
+  'Velo de Sol',
+  'Lanza Real IV',
+  'Preceptor Mármol',
+  'Vigía de la Aguja',
+  'Escudo de Bóveda',
+  'Alabarda Dorada',
+  'Sello de Canterlot',
+  'Juramento Solar',
+  'Penitente Real',
+  'Corona Quebrada',
+  'Relicario VII',
+] as const;
+
 export const HEALTHY_COAT_PRESETS = [
   { coat: PAL.coatCream, dark: PAL.coatCreamDark, mane: PAL.woodDark },
   { coat: PAL.coatRose, dark: PAL.coatRoseDark, mane: PAL.rustDark },
@@ -1008,6 +1428,12 @@ export const INFECTED_COAT_PRESETS = [
   { coat: PAL.infCoatBruise, dark: PAL.infCoatBruiseDark, mane: PAL.rotDark },
   { coat: PAL.infCoatGray, dark: PAL.infCoatGrayDark, mane: PAL.bileDark },
   { coat: PAL.infCoatSick, dark: PAL.infCoatSickDark, mane: PAL.bloodDark },
+] as const;
+
+export const CANTERLOT_COAT_PRESETS = [
+  { coat: PAL.marbleLight, dark: PAL.marbleMid, mane: PAL.royalCrimson },
+  { coat: PAL.coatIvory, dark: PAL.marbleMid, mane: PAL.goldMid },
+  { coat: PAL.coatSlate, dark: PAL.marbleDark, mane: PAL.goldBright },
 ] as const;
 
 export const AI_STATE_LABELS: Record<string, string> = {

@@ -1,11 +1,14 @@
 import {
   ABILITY_SPECS,
   AI_STATE_LABELS,
+  CANTERLOT_TOWER_ORDER,
+  CANTERLOT_UNIT_ORDER,
   DIFFICULTY_MODS,
   HEALTHY_TOWER_ORDER,
   HEALTHY_UNIT_ORDER,
   INFECTED_TOWER_ORDER,
   INFECTED_UNIT_ORDER,
+  MOUNTAIN_BASE_X,
   SCENARIO_CONFIGS,
   TOWER_SPECS,
   UNIT_SPECS,
@@ -15,7 +18,9 @@ import type {
   AbilityId,
   CameraState,
   DifficultyId,
+  DiplomacyStance,
   GameMode,
+  MapPreset,
   ScenarioId,
   TowerKind,
   UnitKind,
@@ -26,6 +31,7 @@ import {
   canTrainUnit,
   canTriggerAbility,
   canTriggerHeroSkill,
+  changeCanterlotDiplomacy,
   constructTower,
   getActiveFactionHero,
   getFactionPop,
@@ -45,7 +51,12 @@ export interface HudCallbacks {
   getState: () => WorldState;
   getCamera: () => CameraState;
   getRng: () => SeededRng;
-  onStartMatch: (opts: { mode: GameMode; scenario: ScenarioId; difficulty: DifficultyId }) => void;
+  onStartMatch: (opts: {
+    mode: GameMode;
+    scenario: ScenarioId;
+    difficulty: DifficultyId;
+    mapPreset: MapPreset;
+  }) => void;
   onReturnTitle: () => void;
   onToggleZoom: () => void;
   onToggleMute: () => void;
@@ -58,16 +69,18 @@ export interface HudCallbacks {
 
 /**
  * Manages the entire Gothic RTS UI shell:
- * - Animated Title & Skirmish Setup Screen
- * - Compact Top Resource / Day-Night / Outbreak Phase / Tactical Pause Bar
- * - Bottom Command Dock (Unit Recruitment, Commander Abilities + [R] Hero Skill, Build Node Menu, Individual Pony Inspector + Veterancy + Quarantine Purge, Event Chronicle)
- * - Pause/Settings Modal, Field Manual (Grimorio de Cuarentena + Novedades v0.1), and Victory/Defeat Report
+ * - Animated Title & Skirmish Setup Screen (Classic 2-Way & Peñón de Canterlot 3-Way)
+ * - Compact Top Resource / Day-Night / Outbreak Phase / Canterlot Telemetry & Diplomacy Bar
+ * - Bottom Command Dock (Asymmetric Recruitment, Royal Decrees, Inherited Legacy Node Restoration, Diplomacy Override, Inspector, Chronicle)
+ * - Pause/Settings Modal, Field Manual (Grimorio de Cuarentena + Novedades v0.2), and Victory/Defeat Report
  */
 export class HudController {
   private setupMode: GameMode = 'healthy';
+  private setupMapPreset: MapPreset = 'canterlot_3way';
   private setupScenario: ScenarioId = 'first_outbreak';
   private setupDifficulty: DifficultyId = 'cuarentena';
-  private manualTab: 'healthy' | 'infected' | 'towers' | 'controls' | 'changelog' = 'healthy';
+  private manualTab: 'healthy' | 'infected' | 'canterlot' | 'towers' | 'controls' | 'changelog' =
+    'healthy';
   private lastDeckSignature = '';
   private lastSideSignature = '';
   private deckPointerDown = false;
@@ -114,6 +127,19 @@ export class HudController {
     document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.setupMode = btn.dataset.mode as GameMode;
+        if (this.setupMode === 'canterlot') {
+          this.setupMapPreset = 'canterlot_3way';
+        }
+        this.renderSetupSelection();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const chosen = btn.dataset.map as MapPreset;
+        if (this.setupMode === 'canterlot' && chosen === 'classic_2way') {
+          return;
+        }
+        this.setupMapPreset = chosen;
         this.renderSetupSelection();
       });
     });
@@ -139,6 +165,7 @@ export class HudController {
         mode: this.setupMode,
         scenario: this.setupScenario,
         difficulty: this.setupDifficulty,
+        mapPreset: this.setupMode === 'canterlot' ? 'canterlot_3way' : this.setupMapPreset,
       });
       this.forceRefresh();
     });
@@ -156,7 +183,7 @@ export class HudController {
       if (!crit) return;
       const cam = this.cb.getCamera();
       const span = 640 / cam.zoom;
-      cam.x = Math.max(0, Math.min(3600 - span, crit.x - span * 0.5));
+      cam.x = Math.max(0, Math.min(state.worldWidth - span, crit.x - span * 0.5));
       for (const u of state.units) u.selected = false;
       if (state.playerFaction === 'healthy') crit.selected = true;
       state.selectedNodeId = null;
@@ -195,12 +222,25 @@ export class HudController {
       this.cb.getCamera().x = 0;
     });
     this.el('btn-jump-desierto').addEventListener('click', () => {
+      const state = this.cb.getState();
       const cam = this.cb.getCamera();
-      cam.x = 1800 - (640 / cam.zoom) * 0.5;
+      const span = 640 / cam.zoom;
+      const targetX = state.canterlotBase
+        ? 1560
+        : (state.biomeRefugioEnd + state.biomeDesiertoEnd) * 0.5;
+      cam.x = Math.max(0, Math.min(state.worldWidth - span, targetX - span * 0.45));
+    });
+    this.el('btn-jump-aguja').addEventListener('click', () => {
+      const state = this.cb.getState();
+      if (!state.canterlotBase) return;
+      const cam = this.cb.getCamera();
+      const span = 640 / cam.zoom;
+      cam.x = Math.max(0, Math.min(state.worldWidth - span, MOUNTAIN_BASE_X - span * 0.65));
     });
     this.el('btn-jump-nido').addEventListener('click', () => {
+      const state = this.cb.getState();
       const cam = this.cb.getCamera();
-      cam.x = 3600 - 640 / cam.zoom;
+      cam.x = Math.max(0, state.worldWidth - 640 / cam.zoom);
     });
 
     // Pause Modal bindings
@@ -212,6 +252,7 @@ export class HudController {
         mode: this.setupMode,
         scenario: this.setupScenario,
         difficulty: this.setupDifficulty,
+        mapPreset: this.setupMode === 'canterlot' ? 'canterlot_3way' : this.setupMapPreset,
       });
       this.forceRefresh();
     });
@@ -258,6 +299,7 @@ export class HudController {
         mode: this.setupMode,
         scenario: this.setupScenario,
         difficulty: this.setupDifficulty,
+        mapPreset: this.setupMode === 'canterlot' ? 'canterlot_3way' : this.setupMapPreset,
       });
       this.forceRefresh();
     });
@@ -281,6 +323,13 @@ export class HudController {
     document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
       b.classList.toggle('active', b.dataset.mode === this.setupMode);
     });
+    document.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((b) => {
+      const isClassic = b.dataset.map === 'classic_2way';
+      const locked = this.setupMode === 'canterlot' && isClassic;
+      b.classList.toggle('active', b.dataset.map === this.setupMapPreset);
+      b.classList.toggle('disabled', locked);
+      b.title = locked ? 'Los Remanentes de Canterlot solo operan en el Peñón (3 Bandos)' : '';
+    });
     document.querySelectorAll<HTMLButtonElement>('[data-scenario]').forEach((b) => {
       b.classList.toggle('active', b.dataset.scenario === this.setupScenario);
     });
@@ -291,11 +340,17 @@ export class HudController {
     const diff = DIFFICULTY_MODS[this.setupDifficulty];
     const modeDesc =
       this.setupMode === 'healthy'
-        ? 'Diriges el Refugio: gestiona civiles, extrae Ámbar en el Desierto, purga el contagio y destruye el Corazón del Nido.'
+        ? 'Diriges el Refugio: gestiona civiles, extrae Ámbar en el Desierto, purga el contagio y sobrevive a la Plaga.'
         : this.setupMode === 'infected'
-          ? 'Diriges la Plaga: corrompe vetas, devora fauna y cadáveres, desata el frenesí nocturno y devora el Bastión del Refugio.'
-          : 'Modo Espectador IA vs IA: observa ambos bandos, civiles, fauna y mutaciones en tiempo real con control total de cámara.';
-    this.el('setup-summary').textContent = `${modeDesc} · ${sc.subtitle} (${diff.name}).`;
+          ? 'Diriges la Plaga: corrompe vetas, devora fauna y cadáveres, desata el frenesí nocturno y devora el valle.'
+          : this.setupMode === 'canterlot'
+            ? 'Diriges los Remanentes de Canterlot en la cima del Peñón (1 sola rampa): solo 9 élites de calidad inmensa, infraestructura heredada del Día 0 y diplomacia viva con el Refugio.'
+            : 'Modo Espectador IA vs IA: observa todas las facciones activas, civiles, fauna y diplomacia emergente con control total de cámara.';
+    const mapDesc =
+      this.setupMapPreset === 'canterlot_3way'
+        ? 'Peñón de Canterlot (3 Bandos · 4400px)'
+        : 'Clásico (2 Bandos · 3600px)';
+    this.el('setup-summary').textContent = `${modeDesc} · ${mapDesc} · ${sc.subtitle} (${diff.name}).`;
   }
 
   public forceRefresh(): void {
@@ -324,6 +379,33 @@ export class HudController {
     this.el('hud-i-secondary').textContent = `${Math.floor(state.infectedEco.secondary)} (${state.myceliumPercent}%)`;
     this.el('hud-i-pop').textContent = `${iPop}/${state.infectedEco.populationCap}`;
     this.el('hud-i-base').textContent = `${Math.ceil(state.infectedBase.hp)}/${state.infectedBase.maxHp}`;
+
+    // 3rd Faction (Canterlot) telemetry sub-strip & F4 Aguja jump button
+    const hasCanterlot = Boolean(state.canterlotBase);
+    this.el('canterlot-top-strip').classList.toggle('hidden', !hasCanterlot);
+    this.el('btn-jump-aguja').classList.toggle('hidden', !hasCanterlot);
+    this.el('minimap-jumps').classList.toggle('four-jumps', hasCanterlot);
+
+    if (state.canterlotBase) {
+      const cPop = getFactionPop(state, 'canterlot');
+      this.el('hud-c-primary').textContent = `${Math.floor(state.canterlotEco.primary)} (+${state.canterlotEco.primaryRate}/s)`;
+      this.el('hud-c-secondary').textContent = `${Math.floor(state.canterlotEco.secondary)} (+${state.canterlotEco.secondaryRate}/s)`;
+      this.el('hud-c-pop').textContent = `${cPop}/${state.canterlotEco.populationCap}`;
+      this.el('hud-c-base').textContent = `${Math.ceil(state.canterlotBase.hp)}/${state.canterlotBase.maxHp}`;
+
+      const dip = state.diplomacy.canterlotRefugioStance;
+      const trust = Math.round(state.diplomacy.canterlotRefugioTrust);
+      const trustTxt = trust >= 0 ? `+${trust}` : `${trust}`;
+      const dipLabel =
+        dip === 'truce'
+          ? `REFUGIO: TREGUA (${trustTxt})`
+          : dip === 'hostile'
+            ? `REFUGIO: HOSTIL (${trustTxt})`
+            : `REFUGIO: NEUTRAL (${trustTxt})`;
+      const dipEl = this.el('hud-c-diplomacy');
+      dipEl.textContent = dipLabel;
+      dipEl.className = `diplomacy-badge ${dip}`;
+    }
 
     // Day/Night, Phase & Weather indicator
     const phaseRoman = ['I', 'II', 'III', 'IV'][state.outbreakPhase - 1] ?? 'I';
@@ -394,16 +476,27 @@ export class HudController {
       if (inspectedNode) {
         if (inspectedNode.tower) {
           deckMask = `t:${inspectedNode.tower.kind}:${inspectedNode.tower.level}:${Math.floor(inspectedNode.tower.hp / 25)}`;
+        } else if (faction === 'canterlot') {
+          deckMask = inspectedNode.legacyKind
+            ? `legacy:${inspectedNode.legacyKind}:${canConstructTower(state, faction, inspectedNode.id, inspectedNode.legacyKind).ok ? '1' : '0'}`
+            : 'legacy:none';
         } else {
           const tOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
           deckMask = tOrder.map((k) => (canConstructTower(state, faction, inspectedNode.id, k).ok ? '1' : '0')).join('');
         }
       } else {
-        const uOrder = faction === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
+        const uOrder =
+          faction === 'canterlot'
+            ? CANTERLOT_UNIT_ORDER
+            : faction === 'healthy'
+              ? HEALTHY_UNIT_ORDER
+              : INFECTED_UNIT_ORDER;
         const abList: AbilityId[] =
-          faction === 'healthy'
-            ? ['evacuation_bell', 'incendiary_purge', 'solar_flare']
-            : ['hysteria_shriek', 'burrow_eruption', 'miasma_cloud'];
+          faction === 'canterlot'
+            ? ['gate_seal', 'relic_barrage', 'spire_deploy']
+            : faction === 'healthy'
+              ? ['evacuation_bell', 'incendiary_purge', 'solar_flare']
+              : ['hysteria_shriek', 'burrow_eruption', 'miasma_cloud'];
         deckMask =
           uOrder.map((k) => (canTrainUnit(state, faction, k).ok ? '1' : '0')).join('') +
           ':' +
@@ -420,6 +513,7 @@ export class HudController {
       state.targetingAbility ?? 'none',
       activeHero?.kind ?? 'nohero',
       Math.ceil(activeHero?.heroSkillCooldown ?? 0),
+      state.diplomacy.canterlotRefugioStance,
       this.cb.isTouchOrderMode() ? 1 : 0,
     ].join('|');
 
@@ -432,12 +526,15 @@ export class HudController {
       state.inspected.kind ?? 'none',
       state.inspected.id,
       inspectedUnit?.state ?? '',
+      inspectedUnit?.elevation ?? '',
       inspectedUnit?.veteranRank ?? 0,
       inspectedUnit?.kills ?? 0,
       Math.floor((inspectedUnit?.viralLoad ?? 0) / 5),
       Math.floor((inspectedUnit?.hp ?? 0) / 10),
       Math.floor((inspectedUnit?.morale ?? 0) / 10),
       Math.floor((inspectedNode?.tower?.hp ?? 0) / 25),
+      Math.floor((state.canterlotBase?.hp ?? 0) / 40),
+      state.diplomacy.canterlotRefugioStance,
       state.amberSurgeVeinId ?? 0,
       state.chronicle[0]?.id ?? 0,
     ].join('|');
@@ -456,13 +553,13 @@ export class HudController {
     if (!faction) {
       deck.innerHTML = `
         <div class="spectator-banner">
-          <strong>MODO ESPECTADOR · IA vs IA</strong>
-          <span>Ambos comandantes RTS operan de forma autónoma. Toca o haz clic en cualquier poni, civil, criatura del desierto o nodo para inspeccionar su mente en tiempo real.</span>
+          <strong>MODO ESPECTADOR · ${state.canterlotBase ? '3 FACCIONES IA ACTIVAS' : 'IA vs IA'}</strong>
+          <span>${state.canterlotBase ? 'Refugio, Plaga y Remanentes de Canterlot operan de forma autónoma con diplomacia viva. Toca cualquier poni, reliquia o nodo para inspeccionarlo.' : 'Ambos comandantes RTS operan de forma autónoma. Toca o haz clic en cualquier poni, civil, criatura del desierto o nodo para inspeccionar su mente en tiempo real.'}</span>
         </div>`;
       return;
     }
 
-    // If a Tactical Build Node is selected, show the Node Construction / Upgrade menu!
+    // If a Tactical Build Node is selected, show the Node Construction / Legacy Restoration / Upgrade menu!
     if (state.selectedNodeId !== null) {
       const node = state.buildNodes.find((n) => n.id === state.selectedNodeId);
       if (node) {
@@ -471,15 +568,23 @@ export class HudController {
       }
     }
 
-    // Otherwise show asymmetric Unit Recruitment + Commander Abilities + [R] Hero Skill + Selected Squad Stances!
-    const unitOrder = faction === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
+    // Otherwise show asymmetric Unit Recruitment + Commander Abilities / Royal Decrees + [R] Hero Skill + Stance/Diplomacy strip!
+    const unitOrder =
+      faction === 'canterlot'
+        ? CANTERLOT_UNIT_ORDER
+        : faction === 'healthy'
+          ? HEALTHY_UNIT_ORDER
+          : INFECTED_UNIT_ORDER;
     const abilities: AbilityId[] =
-      faction === 'healthy'
-        ? ['evacuation_bell', 'incendiary_purge', 'solar_flare']
-        : ['hysteria_shriek', 'burrow_eruption', 'miasma_cloud'];
+      faction === 'canterlot'
+        ? ['gate_seal', 'relic_barrage', 'spire_deploy']
+        : faction === 'healthy'
+          ? ['evacuation_bell', 'incendiary_purge', 'solar_flare']
+          : ['hysteria_shriek', 'burrow_eruption', 'miasma_cloud'];
 
-    const pSym = faction === 'healthy' ? 'Sum' : 'Bio';
-    const sSym = faction === 'healthy' ? 'Ámb' : 'Esp';
+    const pSym = faction === 'canterlot' ? 'Oro' : faction === 'healthy' ? 'Sum' : 'Bio';
+    const sSym = faction === 'canterlot' ? 'Éter' : faction === 'healthy' ? 'Ámb' : 'Esp';
+    const canterlotCls = faction === 'canterlot' ? 'canterlot-btn' : '';
 
     const unitButtons = unitOrder
       .map((kind) => {
@@ -491,7 +596,7 @@ export class HudController {
             ? `${spec.costPrimary}${pSym} · ${spec.costSecondary}${sSym}`
             : `${spec.costPrimary}${pSym}`;
         return `
-          <button class="cmd-btn ${spec.isHero ? 'hero-btn' : ''} ${!check.ok ? 'disabled' : ''}"
+          <button class="cmd-btn ${canterlotCls} ${spec.isHero ? 'hero-btn' : ''} ${!check.ok ? 'disabled' : ''}"
             data-train="${kind}" title="${spec.name}: ${spec.role}${check.reason ? ` (${check.reason})` : ''}">
             <span class="hk">[${spec.hotkey}]</span>
             <span class="lbl">${spec.shortName}</span>
@@ -507,7 +612,7 @@ export class HudController {
         const cd = Math.ceil(state.abilityCooldowns[abId]);
         const activeTarget = state.targetingAbility === abId;
         return `
-          <button class="cmd-btn ability-btn ${activeTarget ? 'targeting' : ''} ${!check.ok ? 'disabled' : ''}"
+          <button class="cmd-btn ability-btn ${canterlotCls} ${activeTarget ? 'targeting' : ''} ${!check.ok ? 'disabled' : ''}"
             data-ability="${abId}" title="${spec.name}: ${spec.description}">
             <span class="hk">[${spec.hotkey}]</span>
             <span class="lbl">${spec.shortName}</span>
@@ -532,6 +637,15 @@ export class HudController {
 
     const selectedCount = state.units.filter((u) => u.faction === faction && u.selected && u.hp > 0).length;
     const orderActive = this.cb.isTouchOrderMode();
+    const dip = state.diplomacy.canterlotRefugioStance;
+    const dipControls =
+      faction === 'canterlot'
+        ? `<span class="dip-label">Refugio:</span>
+           <button class="mini-btn dip-btn ${dip === 'neutral' ? 'active-neutral' : ''}" data-dip="neutral" title="Postura Neutral con el Refugio">Neutral</button>
+           <button class="mini-btn dip-btn ${dip === 'truce' ? 'active-truce' : ''}" data-dip="truce" title="Declarar Tregua protectora con el Refugio">Tregua</button>
+           <button class="mini-btn dip-btn ${dip === 'hostile' ? 'active-hostile' : ''}" data-dip="hostile" title="Declarar Purga Hostil contra el Refugio">Hostil</button>`
+        : '';
+
     const stanceRow =
       selectedCount > 0
         ? `<div class="stance-strip">
@@ -540,16 +654,22 @@ export class HudController {
             <button class="mini-btn" data-stance="hold">Mantener</button>
             <button class="mini-btn" data-stance="retreat">Retirada</button>
             <button class="mini-btn ${orderActive ? 'active' : ''}" id="btn-touch-order">${orderActive ? 'TOCA DESTINO...' : 'Mover / Atacar'}</button>
+            ${dipControls}
           </div>`
         : `<div class="stance-strip">
-            <button class="mini-btn" id="btn-select-army">Selec. Ejército</button>
+            <button class="mini-btn" id="btn-select-army">${faction === 'canterlot' ? 'Selec. Élite' : 'Selec. Ejército'}</button>
             <button class="mini-btn ${orderActive ? 'active' : ''}" id="btn-touch-order">${faction === 'infected' ? (orderActive ? 'TOCA PARA FEROMONA...' : 'Baliza Feromona') : orderActive ? 'TOCA DESTINO...' : 'Orden Táctil'}</button>
-            <span class="hint">${faction === 'healthy' ? 'Toca un Nodo para Torres · Arrastra mapa para mover cámara' : 'Toca Nodos para Quistes · Mantén pulsado para Feromona'}</span>
+            ${
+              faction === 'canterlot'
+                ? dipControls
+                : `<span class="hint">${faction === 'healthy' ? 'Toca un Nodo para Torres · Arrastra mapa para mover cámara' : 'Toca Nodos para Quistes · Mantén pulsado para Feromona'}</span>`
+            }
           </div>`;
 
+    const gridColsCls = faction === 'canterlot' ? 'six-cols' : '';
     deck.innerHTML = `
       ${stanceRow}
-      <div class="cmd-grid">${unitButtons}</div>
+      <div class="cmd-grid ${gridColsCls}">${unitButtons}</div>
       <div class="ability-row ${heroSkillBtn ? 'has-hero' : ''}">${abilityButtons}${heroSkillBtn}</div>
     `;
 
@@ -563,6 +683,14 @@ export class HudController {
     deck.querySelector('#btn-touch-order')?.addEventListener('click', () => {
       this.cb.onToggleTouchOrderMode();
       this.forceRefresh();
+    });
+
+    deck.querySelectorAll<HTMLButtonElement>('[data-dip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextStance = btn.dataset.dip as DiplomacyStance;
+        changeCanterlotDiplomacy(state, nextStance);
+        this.forceRefresh();
+      });
     });
 
     deck.querySelector('#btn-hero-skill')?.addEventListener('click', () => {
@@ -621,8 +749,8 @@ export class HudController {
     node: WorldState['buildNodes'][number],
   ): void {
     const faction = state.playerFaction!;
-    const pSym = faction === 'healthy' ? 'Sum' : 'Bio';
-    const sSym = faction === 'healthy' ? 'Ámb' : 'Esp';
+    const pSym = faction === 'canterlot' ? 'Oro' : faction === 'healthy' ? 'Sum' : 'Bio';
+    const sSym = faction === 'canterlot' ? 'Éter' : faction === 'healthy' ? 'Ámb' : 'Esp';
 
     if (node.tower) {
       const t = node.tower;
@@ -630,6 +758,8 @@ export class HudController {
       const own = t.faction === faction;
       const upCostP = Math.round(spec.costPrimary * 0.8);
       const upCostS = Math.round(spec.costSecondary * 0.8 + 18);
+      const repairCost = faction === 'canterlot' ? 30 : 25;
+      const lockedLegacy = faction === 'canterlot' && node.elevation === 'mountain';
 
       deck.innerHTML = `
         <div class="stance-strip">
@@ -642,19 +772,23 @@ export class HudController {
             ${
               own
                 ? `
-                <button class="cmd-btn ${t.level >= 2 ? 'disabled' : ''}" id="btn-node-upgrade">
-                  <span class="lbl">${t.level >= 2 ? 'NIVEL MÁX' : 'MEJORAR NV.II'}</span>
+                <button class="cmd-btn ${faction === 'canterlot' ? 'canterlot-btn' : ''} ${t.level >= 2 ? 'disabled' : ''}" id="btn-node-upgrade">
+                  <span class="lbl">${t.level >= 2 ? 'NIVEL MÁX' : faction === 'canterlot' ? 'SOBRECARGA II' : 'MEJORAR NV.II'}</span>
                   <span class="cost">${upCostP}${pSym} · ${upCostS}${sSym}</span>
                 </button>
-                <button class="cmd-btn ${t.hp >= t.maxHp ? 'disabled' : ''}" id="btn-node-repair">
+                <button class="cmd-btn ${faction === 'canterlot' ? 'canterlot-btn' : ''} ${t.hp >= t.maxHp ? 'disabled' : ''}" id="btn-node-repair">
                   <span class="lbl">REPARAR</span>
-                  <span class="cost">25${pSym}</span>
+                  <span class="cost">${repairCost}${pSym}</span>
                 </button>
-                <button class="cmd-btn danger-btn" id="btn-node-raze">
-                  <span class="lbl">DEMOLER</span>
-                  <span class="cost">+40% ${pSym}</span>
-                </button>`
-                : `<span class="enemy-note">Estructura enemiga — destrúyela para reclamar este nodo táctico.</span>`
+                ${
+                  lockedLegacy
+                    ? `<span class="legacy-note">⚜ Monumento heredado del Día 0 (no demolible)</span>`
+                    : `<button class="cmd-btn danger-btn" id="btn-node-raze">
+                        <span class="lbl">DEMOLER</span>
+                        <span class="cost">+40% ${pSym}</span>
+                      </button>`
+                }`
+                : `<span class="enemy-note">Estructura de ${t.faction === 'canterlot' ? 'Canterlot' : t.faction === 'healthy' ? 'Refugio' : 'la Plaga'}.</span>`
             }
           </div>
         </div>
@@ -672,12 +806,83 @@ export class HudController {
       });
       deck.querySelector('#btn-node-repair')?.addEventListener('click', () => {
         if (!repairTower(state, faction, node.id)) {
-          this.showToast('Salud completa o faltan 25 recursos', 'warn');
+          this.showToast(`Salud completa o faltan ${repairCost} ${pSym}`, 'warn');
         }
         this.forceRefresh();
       });
       deck.querySelector('#btn-node-raze')?.addEventListener('click', () => {
         razeTower(state, faction, node.id);
+        this.forceRefresh();
+      });
+      return;
+    }
+
+    // STRICT CANTERLOT INHERITED INFRASTRUCTURE MENU (never builds arbitrary new structures!)
+    if (faction === 'canterlot') {
+      if (node.legacyKind) {
+        const spec = TOWER_SPECS[node.legacyKind];
+        const check = canConstructTower(state, 'canterlot', node.id, node.legacyKind);
+        const actionVerb = node.isDesertRelic ? '✦ DESPERTAR RELIQUIA' : `RESTAURAR ${spec.shortName}`;
+        deck.innerHTML = `
+          <div class="stance-strip">
+            <strong>${node.isDesertRelic ? '✦ RELIQUIA ANTIGUA:' : '⚜ RUINA HEREDADA:'} ${node.label}</strong>
+            <button class="mini-btn" id="btn-close-node">Volver [ESC]</button>
+          </div>
+          <div class="node-manage">
+            <div class="node-desc">${spec.description}${check.reason ? ` · (${check.reason})` : ''}</div>
+            <div class="node-actions">
+              <button class="cmd-btn canterlot-btn ${!check.ok ? 'disabled' : ''}" data-build="${node.legacyKind}">
+                <span class="hk">[1]</span>
+                <span class="lbl">${actionVerb}</span>
+                <span class="cost">${spec.costPrimary}${pSym} · ${spec.costSecondary}${sSym}</span>
+              </button>
+            </div>
+          </div>
+        `;
+      } else {
+        deck.innerHTML = `
+          <div class="stance-strip">
+            <strong>${node.label} · CIMIENTO DEL VALLE</strong>
+            <button class="mini-btn" id="btn-close-node">Volver [ESC]</button>
+          </div>
+          <div class="node-manage">
+            <div class="legacy-note">⚜ Los Remanentes de Canterlot no edifican fortalezas nuevas: solo reparan/restauran sus monumentos heredados en el Peñón o descienden a despertar las 2 Reliquias enterradas del Desierto.</div>
+          </div>
+        `;
+      }
+
+      deck.querySelector('#btn-close-node')?.addEventListener('click', () => {
+        state.selectedNodeId = null;
+        this.forceRefresh();
+      });
+      deck.querySelectorAll<HTMLButtonElement>('[data-build]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const kind = btn.dataset.build as TowerKind;
+          const check = canConstructTower(state, faction, node.id, kind);
+          if (!check.ok) {
+            this.showToast(`${TOWER_SPECS[kind].shortName}: ${check.reason ?? 'No disponible'}`, 'warn');
+            return;
+          }
+          constructTower(state, faction, node.id, kind);
+          this.forceRefresh();
+        });
+      });
+      return;
+    }
+
+    // Healthy & Infected cannot build on sealed Canterlot Mountain or Desert Relic ruins!
+    if (node.elevation === 'mountain' || node.isDesertRelic || node.legacyKind) {
+      deck.innerHTML = `
+        <div class="stance-strip">
+          <strong>${node.label}</strong>
+          <button class="mini-btn" id="btn-close-node">Volver [ESC]</button>
+        </div>
+        <div class="node-manage">
+          <div class="legacy-note">Ruina sellada de Canterlot — tus unidades no pueden edificar sobre esta arquitectura arcana.</div>
+        </div>
+      `;
+      deck.querySelector('#btn-close-node')?.addEventListener('click', () => {
+        state.selectedNodeId = null;
         this.forceRefresh();
       });
       return;
@@ -741,19 +946,27 @@ export class HudController {
           u.veteranRank > 0
             ? ` · +${u.veteranRank * 10}% Daño, +${u.veteranRank} Arm`
             : '';
+        const elevTag = state.canterlotBase
+          ? u.elevation === 'mountain'
+            ? ' · Peñón'
+            : ' · Valle'
+          : '';
         box.innerHTML = `
           <div class="ins-header ${u.faction}">
             <strong>${u.name} ${vetStars}</strong>
             <span>${spec.stageLabel}</span>
           </div>
-          <div class="ins-state">IA: <em>${aiText}</em> · Bajas: <b>${u.kills}</b>${vetBonus}</div>
+          <div class="ins-state">IA: <em>${aiText}</em> · Bajas: <b>${u.kills}</b>${vetBonus}${elevTag}</div>
           <div class="ins-bars">
             <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((u.hp / u.maxHp) * 100)}%"></i></div><b>${Math.ceil(u.hp)}/${u.maxHp}</b></div>
             ${
               u.faction === 'healthy'
                 ? `<div class="bar-row"><span>MORAL</span><div class="bar morale"><i style="width:${Math.round(u.morale)}%"></i></div><b>${Math.round(u.morale)}%</b></div>
                    <div class="bar-row ${viralClass}"><span>VIRUS</span><div class="bar viral"><i style="width:${Math.round(u.viralLoad)}%"></i></div><b>${Math.round(u.viralLoad)}%</b></div>`
-                : `<div class="bar-row"><span>ALERTA</span><b>${u.alerted ? (u.frenzyTimer > 0 ? '¡FRENESÍ!' : 'DEPREDADOR') : 'INOFENSIVO (NIDO)'}</b></div>`
+                : u.faction === 'canterlot'
+                  ? `<div class="bar-row"><span>MÁSCARA</span><b>${u.kind === 'marble_sentinel' ? 'INMUNE (MÁRMOL)' : `FILTRO 88% · VIRUS ${Math.round(u.viralLoad)}%`}</b></div>
+                     ${u.hasteTimer > 0 ? `<div class="bar-row"><span>PRISA</span><b>✦ +30% VEL (${Math.ceil(u.hasteTimer)}s)</b></div>` : ''}`
+                  : `<div class="bar-row"><span>ALERTA</span><b>${u.alerted ? (u.frenzyTimer > 0 ? '¡FRENESÍ!' : 'DEPREDADOR') : 'INOFENSIVO (NIDO)'}</b></div>`
             }
           </div>
           ${
@@ -774,13 +987,25 @@ export class HudController {
       const node = state.buildNodes.find((n) => n.id === ins.id);
       if (node) {
         const t = node.tower;
+        const headerFaction = t ? t.faction : node.legacyKind ? 'canterlot' : 'neutral';
+        const badgeTxt = t
+          ? `${TOWER_SPECS[t.kind].shortName} Nv.${t.level}`
+          : node.isDesertRelic
+            ? '✦ Reliquia Enterrada'
+            : node.legacyKind
+              ? '⚜ Ruina Real'
+              : 'Nodo Libre';
         box.innerHTML = `
-          <div class="ins-header ${t ? t.faction : 'neutral'}"><strong>${node.label}</strong><span>${t ? `${TOWER_SPECS[t.kind].shortName} Nv.${t.level}` : 'Nodo Libre'}</span></div>
+          <div class="ins-header ${headerFaction}"><strong>${node.label}</strong><span>${badgeTxt}</span></div>
           ${
             t
               ? `<div class="ins-bars"><div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((t.hp / t.maxHp) * 100)}%"></i></div><b>${Math.ceil(t.hp)}/${t.maxHp}</b></div></div>
                  <div class="ins-desc">${TOWER_SPECS[t.kind].description}</div>`
-              : `<div class="ins-desc">Cimiento táctico vacío. En el Desierto requiere tropas aliadas cercanas para fortificarlo.</div>`
+              : node.isDesertRelic
+                ? `<div class="ins-desc">Antiguo Obelisco Solar sepultado en la arena. Un Élite de Canterlot en el valle puede despertarlo para generar +1.4 Éter/s y defensa solar.</div>`
+                : node.legacyKind
+                  ? `<div class="ins-desc">Ruina heredada de Canterlot (${TOWER_SPECS[node.legacyKind].name}). Puede restaurarse con Oro de Bóveda.</div>`
+                  : `<div class="ins-desc">Cimiento táctico vacío. En el Desierto requiere tropas aliadas cercanas para fortificarlo.</div>`
           }
         `;
         return;
@@ -788,11 +1013,22 @@ export class HudController {
     }
 
     if (ins.kind === 'base') {
-      const base = ins.id === 1 ? state.healthyBase : state.infectedBase;
+      const base =
+        ins.id === 3 && state.canterlotBase
+          ? state.canterlotBase
+          : ins.id === 1
+            ? state.healthyBase
+            : state.infectedBase;
+      const baseDesc =
+        base.faction === 'canterlot'
+          ? 'Último bastión sellado de la Corona en la cima del Peñón (solo accesible por la rampa única).'
+          : base.faction === 'healthy'
+            ? 'Si cae el Bastión, el Refugio sucumbe a la plaga.'
+            : 'Destruye el Corazón del Nido para purgar el brote.';
       box.innerHTML = `
         <div class="ins-header ${base.faction}"><strong>${base.name}</strong><span>Torre Principal</span></div>
         <div class="ins-bars"><div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((base.hp / base.maxHp) * 100)}%"></i></div><b>${Math.ceil(base.hp)}/${base.maxHp}</b></div></div>
-        <div class="ins-desc">${base.faction === 'healthy' ? 'Si cae el Bastión, el Refugio sucumbe a la plaga.' : 'Destruye el Corazón del Nido para purgar el brote.'}</div>
+        <div class="ins-desc">${baseDesc}</div>
       `;
       return;
     }
@@ -807,7 +1043,7 @@ export class HudController {
             <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((c.hp / c.maxHp) * 100)}%"></i></div><b>${Math.ceil(c.hp)}/${c.maxHp}</b></div>
             <div class="bar-row"><span>PÁNICO</span><div class="bar viral"><i style="width:${Math.round(c.panic)}%"></i></div><b>${Math.round(c.panic)}%</b></div>
           </div>
-          <div class="ins-desc">Al juntar cajas produce Suministros. Huye al Búnker si se acercan infectados.</div>
+          <div class="ins-desc">Al juntar cajas produce Suministros. Huye al Búnker si se acercan enemigos.</div>
         `;
         return;
       }
@@ -822,7 +1058,7 @@ export class HudController {
           <div class="ins-bars">
             <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((f.hp / f.maxHp) * 100)}%"></i></div><b>${Math.ceil(f.hp)}/${f.maxHp}</b></div>
           </div>
-          <div class="ins-desc">Otorga +${f.biomassValue} Biomasa (Infectados)${f.kind === 'amber_scorpion' ? ' o +15 Ámbar (Sanos)' : ''}.</div>
+          <div class="ins-desc">Otorga +${f.biomassValue} Biomasa (Infectados)${f.kind === 'amber_scorpion' ? ' o +15 Ámbar (Sanos)' : ''}. Se repuebla de forma natural.</div>
         `;
         return;
       }
@@ -842,9 +1078,9 @@ export class HudController {
     }
 
     box.innerHTML = `
-      <div class="ins-header neutral"><strong>INSPECTOR TÁCTICO</strong><span>3 Biomas Vivos</span></div>
+      <div class="ins-header neutral"><strong>INSPECTOR TÁCTICO</strong><span>${state.canterlotBase ? '4 Biomas · 3 Bandos' : '3 Biomas Vivos'}</span></div>
       <div class="ins-desc">
-        Toca cualquier poni, civil, fauna, veta, nodo o torre para inspeccionar su IA individual, Rango de Veteranía, Moral y Carga Viral.
+        Toca cualquier poni, élite de Canterlot, civil, fauna, reliquia, veta o nodo para inspeccionar su IA, Rango de Veteranía y estado.
       </div>
     `;
   }
@@ -859,11 +1095,18 @@ export class HudController {
 
   private showVictoryReport(state: WorldState): void {
     const modal = this.el('victory-modal');
+    const isCanterlotWin = state.winner === 'canterlot';
     const isHealthyWin = state.winner === 'healthy';
-    this.el('victory-title').textContent = isHealthyWin
-      ? 'CUARENTENA VICTORIOSA · EL NIDO ARDE'
-      : 'EL REFUGIO HA CAÍDO · TRIUNFO DE LA PLAGA';
-    this.el('victory-title').className = isHealthyWin ? 'win-healthy' : 'win-infected';
+    this.el('victory-title').textContent = isCanterlotWin
+      ? '⚜ LA AGUJA PREVALECE · EDICTO DE CANTERLOT'
+      : isHealthyWin
+        ? 'CUARENTENA VICTORIOSA · EL NIDO ARDE'
+        : 'EL VALLE HA CAÍDO · TRIUNFO DE LA PLAGA';
+    this.el('victory-title').className = isCanterlotWin
+      ? 'win-canterlot'
+      : isHealthyWin
+        ? 'win-healthy'
+        : 'win-infected';
     this.el('victory-reason').textContent = state.victoryReason ?? '';
 
     const s = state.stats;
@@ -871,6 +1114,11 @@ export class HudController {
     const secs = Math.floor(state.time % 60)
       .toString()
       .padStart(2, '0');
+
+    const canterlotRow = state.canterlotBase
+      ? `<div><span>Élite Canterlot / Reliquias</span><b>${s.canterlotTrained} (${s.canterlotLost} bajas) · ${s.relicsAwakened} Rel.</b></div>
+         <div><span>Diplomacia Final</span><b>${state.diplomacy.canterlotRefugioStance.toUpperCase()} (${Math.round(state.diplomacy.canterlotRefugioTrust)})</b></div>`
+      : '';
 
     this.el('victory-stats').innerHTML = `
       <div><span>Duración</span><b>${mins}:${secs} (Día ${state.dayNumber})</b></div>
@@ -883,6 +1131,7 @@ export class HudController {
       <div><span>Cadáveres Incinerados</span><b>${s.corpsesIncinerated}</b></div>
       <div><span>Ámbar / Biomasa</span><b>${Math.round(s.amberHarvested)} / ${Math.round(s.biomassHarvested)}</b></div>
       <div><span>Torres / Caravanas</span><b>${s.towersBuilt} / ${s.caravansCaptured}</b></div>
+      ${canterlotRow}
     `;
 
     modal.classList.remove('hidden');
@@ -894,9 +1143,20 @@ export class HudController {
     });
     const body = this.el('manual-body');
 
-    if (this.manualTab === 'healthy' || this.manualTab === 'infected') {
-      const list = this.manualTab === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
-      body.innerHTML = `<div class="manual-grid">${list
+    if (this.manualTab === 'healthy' || this.manualTab === 'infected' || this.manualTab === 'canterlot') {
+      const list =
+        this.manualTab === 'canterlot'
+          ? CANTERLOT_UNIT_ORDER
+          : this.manualTab === 'healthy'
+            ? HEALTHY_UNIT_ORDER
+            : INFECTED_UNIT_ORDER;
+      const intro =
+        this.manualTab === 'canterlot'
+          ? `<div class="controls-doc" style="margin-bottom:10px;">
+               <div><strong>⚜ Doctrina de los Remanentes de Canterlot:</strong> Facción de élite en el <strong>Peñón elevado (1 sola rampa)</strong> con límite de <strong>9 unidades</strong> pero calidad un orden de magnitud superior. Máscaras de peste doradas filtran 88% del contagio. <strong>Nunca construyen edificios improvisados</strong>: solo reparan/sobrecargan sus 3 monumentos del Día 0 o descienden a despertar 2 Reliquias del Desierto.</div>
+             </div>`
+          : '';
+      body.innerHTML = `${intro}<div class="manual-grid">${list
         .map((k) => {
           const u = UNIT_SPECS[k];
           return `<div class="manual-card">
@@ -907,12 +1167,18 @@ export class HudController {
         })
         .join('')}</div>`;
     } else if (this.manualTab === 'towers') {
-      const all = [...HEALTHY_TOWER_ORDER, ...INFECTED_TOWER_ORDER];
+      const all = [...HEALTHY_TOWER_ORDER, ...INFECTED_TOWER_ORDER, ...CANTERLOT_TOWER_ORDER];
       body.innerHTML = `<div class="manual-grid">${all
         .map((k) => {
           const t = TOWER_SPECS[k];
+          const facTxt =
+            t.faction === 'canterlot'
+              ? '⚜ Canterlot (Legado)'
+              : t.faction === 'healthy'
+                ? 'Refugio'
+                : 'Nido';
           return `<div class="manual-card">
-            <div class="mc-head"><strong>${t.name}</strong><span>${t.faction === 'healthy' ? 'Refugio' : 'Nido'}</span></div>
+            <div class="mc-head"><strong>${t.name}</strong><span>${facTxt}</span></div>
             <p>${t.description}</p>
             <div class="mc-stats">HP ${t.maxHp} · Alcance ${t.attackRange} · Fase ${t.unlockPhase}</div>
           </div>`;
@@ -921,20 +1187,21 @@ export class HudController {
     } else if (this.manualTab === 'changelog') {
       body.innerHTML = `
         <div class="controls-doc">
-          <div><strong>v0.1 · CENIZA Y HIERRO (Actualización de Profundidad Táctica):</strong></div>
-          <div><strong>★ Veteranía Individual (★ / ★★ / ★★★):</strong> Cada poni de combate —cuerpo a cuerpo o a distancia— gana rango al acumular bajas (<em>Veterano</em>, <em>Sobreviviente</em>, <em>Leyenda</em>), aumentando Vida Máxima (+10%/+20%/+30%), Daño (+10% por rango), Armadura (+1 por rango) y Resistencia Viral.</div>
-          <div><strong>✦ Técnicas Activas de Héroes Ápex [R]:</strong> Al invocar un Héroe Ápex aparece su botón dedicado <code>[R]</code>: <em>Carga del Alba</em> (embestida cauterizadora), <em>Edicto Solar</em> (purga masiva -55% virus y curación), <em>Lluvia de Quistes</em> (4 bombas corrosivas + 2 Erráticos) y <em>Bramido del Abismo</em> (onda ósea de asedio + devoración de cadáveres).</div>
-          <div><strong>★ Objetivos Dinámicos del Desierto:</strong> Periódicamente aparecen <em>Caravanas de Canterlot Perdidas</em> (captura por control de terreno para +95 Sum/+35 Ámbar o Biomasa/Esporas) y <em>Afloramientos de Ámbar Rico ×2</em> durante 26 s.</div>
-          <div><strong>🏰 Torres Nivel II Rediseñadas y Lectura Visual:</strong> Las 10 estructuras evolucionan visualmente en Nivel II (almenas de hierro, dobles braseros, mandíbulas óseas, capuchas fúngicas gemelas), muestran grietas reales al caer por debajo del 50% de vida y los nodos edificables pulsan discretamente cuando puedes construir.</div>
-          <div><strong>🩸 Atmósfera y Audio Gótico:</strong> Goteo de sangre en ponis malheridos, esporas ascendentes en contagio crítico, partículas ambientales propias por bioma y nuevos sonidos procedurales para ascensos, técnicas de Héroe y capturas.</div>
+          <div><strong>⚜ v0.2 · LA AGUJA SELLADA (3.ª Facción, Peñón 2.5D y Ecología):</strong></div>
+          <div><strong>⛰ Peñón de Canterlot 2.5D (Mapa de 3 Bandos · 4400px):</strong> Nueva montaña central elevada con <strong>una única rampa de piedra</strong> hacia la cima. Las tropas terrestres deben combatir por el cuello de botella; las unidades aéreas cruzan libremente.</div>
+          <div><strong>⚜ Los Remanentes de Canterlot (6 Élites + 3 Decretos Reales):</strong> Límite de solo 9 unidades con calidad inmensa —<em>Alabardero Solar, Tirador de Bóveda, Serafín Real, Custodio Relicario, Centinela de Mármol y Comandante de la Aguja</em> (con técnica <code>[R] Juicio de la Aguja</code>)— y Decretos <code>[Q] Sello de la Puerta</code>, <code>[W] Salva de Obeliscos</code> y <code>[E] Despliegue de la Aguja</code>.</div>
+          <div><strong>🏛 Infraestructura Heredada del Día 0:</strong> Canterlot jamás levanta fortificaciones nuevas; solo mantiene/sobrecarga su Puerta Real, Obelisco Solar y Bóveda Relicario, o desciende al valle a despertar <strong>2 Obeliscos del Desierto</strong> enterrados.</div>
+          <div><strong>⚖ Diplomacia Viva (Canterlot ↔ Refugio):</strong> Empieza <em>Neutral</em> y evoluciona sola hacia <em>Tregua</em> (al purgar Plaga cerca del Refugio) o <em>Hostil</em> (al invadir el Peñón o dispararse), con control directo si juegas como Canterlot.</div>
+          <div><strong>🦂 Ecología de Fauna del Desierto Reparada:</strong> Escorpiones de Ámbar, Escarabajos y Buitres ahora mantienen cuotas independientes por especie y repueblan madrigueras tranquilas cuando mueren defendiendo su territorio.</div>
+          <hr style="border:0;border-top:1px solid #352a28;margin:4px 0;" />
+          <div><strong>v0.1 · CENIZA Y HIERRO:</strong> Veteranía individual (★–★★★), técnicas activas <code>[R]</code> de Héroes Ápex, Caravanas de Canterlot, Afloramientos de Ámbar ×2 y Torres Nivel II rediseñadas.</div>
         </div>`;
     } else {
       body.innerHTML = `
         <div class="controls-doc">
-          <div><strong>Controles Móvil (Táctil):</strong> Arrastra con un dedo el mapa o el minimapa para explorar los 3 biomas · Toque corto selecciona/inspecciona ponis y Nodos de torre · Usa <code>Selec. Ejército</code> + <code>Orden Táctil</code> o mantén pulsado ~0.4 s en el terreno para ordenar Mover/Atacar/Feromona · Toca las alertas de los bordes, el botón <code>✦ [R]</code> de tu Héroe o <code>☣ CRÍTICO</code> para actuar al instante.</div>
-          <div><strong>Controles PC:</strong> <code>WASD</code> / <code>← →</code> / botón central · <code>F1/F2/F3</code> Biomas · <code>Z</code> o Rueda Zoom <code>1×/2×</code> · <code>Espacio</code> Pausa Táctica · <code>1–8</code> Tropas (o <code>1–5</code> Torres) · <code>Q/W/E</code> Habilidades · <code>R</code> Técnica de Héroe Ápex · <code>X</code> Sacrificio de Cuarentena.</div>
-          <div><strong>Sinergias Tácticas Clave:</strong> <strong>Guardias</strong> en <code>Mantener</code> o junto a Barricadas ganan Muro de Escudos (+5 Armadura y -40% daño explosivo) · <strong>Ballesteros</strong> ralentizan (-28%) · <strong>Purificadores y Faros Incendiarios</strong> <em>cauterizan</em> Hinchados impidiendo que exploten y purifican vetas corruptas · De noche, la <strong>Luz</strong> anula el bono nocturno de los Infectados.</div>
-          <div><strong>Contrajuego:</strong> La <strong>Eclosión Subterránea</strong> se telegrafía 2.8 s con temblor y grieta: lanzar <strong>Purga Incendiaria</strong> sobre el túnel naciente calcina casi toda la camada.</div>
+          <div><strong>Controles Móvil (Táctil):</strong> Arrastra con un dedo el mapa o el minimapa · Toque corto selecciona/inspecciona ponis, Reliquias y Nodos · Usa <code>Selec. Ejército / Élite</code> + <code>Orden Táctil</code> o mantén pulsado ~0.4 s (arriba del Peñón o en el valle) para ordenar Mover/Atacar/Feromona · Usa <code>F4 · AGUJA</code> para saltar a la montaña.</div>
+          <div><strong>Controles PC:</strong> <code>WASD</code> / <code>← →</code> / botón central · <code>F1/F2/F3/F4</code> Biomas y Aguja · <code>Z</code> o Rueda Zoom <code>1×/2×</code> · <code>Espacio</code> Pausa Táctica · <code>1–8</code> Tropas (o <code>1–5</code> Torres / <code>1</code> Restaurar Legado) · <code>Q/W/E</code> Habilidades/Decretos · <code>R</code> Técnica de Héroe Ápex · <code>X</code> Sacrificio de Cuarentena.</div>
+          <div><strong>Sinergias Tácticas Clave:</strong> <strong>Guardias</strong> en <code>Mantener</code> ganan Muro de Escudos (+5 Armadura y -40% explosivo) · <strong>Purificadores, Faros y Obeliscos de Canterlot</strong> <em>cauterizan</em> Hinchados impidiendo que exploten · <strong>Custodios Relicario</strong> sanan y aceleran (+30%) a los élites de Canterlot · De noche, la <strong>Luz</strong> anula el bono nocturno de la Plaga.</div>
         </div>`;
     }
   }

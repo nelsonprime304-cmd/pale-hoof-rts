@@ -1,4 +1,3 @@
-import { BIOME_DESIERTO_END, BIOME_REFUGIO_END } from '../core/constants';
 import type { SoundEvent, WorldState } from '../core/types';
 
 /**
@@ -183,8 +182,8 @@ export class GothicAudioEngine {
     const now = this.ctx.currentTime;
 
     // 1. Crossfade 3-Biome spatial ambient layers smoothly by camera X!
-    const refWeight = Math.max(0, Math.min(1, 1 - (camCenterX - (BIOME_REFUGIO_END - 240)) / 420));
-    const nestWeight = Math.max(0, Math.min(1, (camCenterX - (BIOME_DESIERTO_END - 220)) / 420));
+    const refWeight = Math.max(0, Math.min(1, 1 - (camCenterX - (state.biomeRefugioEnd - 240)) / 420));
+    const nestWeight = Math.max(0, Math.min(1, (camCenterX - (state.biomeDesiertoEnd - 220)) / 420));
     const desWeight = Math.max(0, 1 - refWeight - nestWeight);
     const stormBoost = state.weather === 'sandstorm' ? 1.85 : 1.0;
 
@@ -290,9 +289,13 @@ export class GothicAudioEngine {
       ev.kind === 'threat_horn' ||
       ev.kind === 'ui_click' ||
       ev.kind === 'phase_shift' ||
-      ev.kind === 'objective_capture';
+      ev.kind === 'objective_capture' ||
+      ev.kind === 'diplomacy_shift';
     const semiGlobal =
-      ev.kind === 'burrow_rumble' || ev.kind === 'mutation' || ev.kind === 'hero_skill';
+      ev.kind === 'burrow_rumble' ||
+      ev.kind === 'mutation' ||
+      ev.kind === 'hero_skill' ||
+      ev.kind === 'canterlot_chime';
 
     const rawAtten = Math.max(0, 1 - dist / 780);
     const atten = globalSound ? 1 : semiGlobal ? Math.max(0.36, rawAtten) : rawAtten;
@@ -442,6 +445,19 @@ export class GothicAudioEngine {
         this.tone(out, 'triangle', 349.23, 349.23, 0.2, 0.22, 0.12);
         this.tone(out, 'triangle', 440.0, 440.0, 0.24, 0.24, 0.24);
         this.tone(out, 'sine', 587.33, 585.0, 0.58, 0.26, 0.36);
+        break;
+      case 'canterlot_chime':
+        // Solemn high gothic cathedral fifth bell + tarnished brass shimmer (Canterlot Spire)
+        this.tone(out, 'sine', 440.0 * jit, 437.0 * jit, 0.72, 0.24, 0);
+        this.tone(out, 'triangle', 659.25 * jit, 655.0 * jit, 0.65, 0.16, 0.04);
+        this.tone(out, 'sine', 880.0 * jit, 874.0 * jit, 0.52, 0.12, 0.12);
+        break;
+      case 'diplomacy_shift':
+        // Dramatic low gothic cathedral organ minor chord + deep bell toll
+        this.tone(out, 'sawtooth', 146.83, 145.5, 1.05, 0.22, 0);
+        this.tone(out, 'triangle', 220.0, 218.0, 0.95, 0.18, 0.08);
+        this.tone(out, 'sawtooth', 174.61, 173.0, 0.9, 0.15, 0.16);
+        this.tone(out, 'sine', 293.66, 291.0, 1.25, 0.24, 0.28);
         break;
       case 'ui_click':
         this.tone(out, 'triangle', 420, 260, 0.04, 0.12);

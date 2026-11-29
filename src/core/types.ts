@@ -1,11 +1,14 @@
-export type Faction = 'healthy' | 'infected' | 'neutral';
-export type PlayableFaction = 'healthy' | 'infected';
-export type GameMode = 'healthy' | 'infected' | 'spectator';
-export type BiomeId = 'refugio' | 'desierto' | 'nido';
+export type Faction = 'healthy' | 'infected' | 'canterlot' | 'neutral';
+export type PlayableFaction = 'healthy' | 'infected' | 'canterlot';
+export type GameMode = 'healthy' | 'infected' | 'canterlot' | 'spectator';
+export type MapPreset = 'classic_2way' | 'canterlot_3way';
+export type ElevationLayer = 'valley' | 'mountain';
+export type DiplomacyStance = 'neutral' | 'truce' | 'hostile';
+export type BiomeId = 'refugio' | 'desierto' | 'nido' | 'aguja';
 export type ScenarioId = 'first_outbreak' | 'blood_moon_siege' | 'total_collapse';
 export type DifficultyId = 'supervivencia' | 'cuarentena' | 'pesadilla';
 export type WeatherType = 'clear' | 'sandstorm' | 'spore_rain';
-export type PonyTribe = 'earth' | 'pegasus' | 'unicorn' | 'chimera';
+export type PonyTribe = 'earth' | 'pegasus' | 'unicorn' | 'chimera' | 'golem';
 
 export type HealthyUnitKind =
   | 'sapper'
@@ -27,7 +30,15 @@ export type InfectedUnitKind =
   | 'apex_moth'
   | 'apex_chimera';
 
-export type UnitKind = HealthyUnitKind | InfectedUnitKind;
+export type CanterlotUnitKind =
+  | 'solar_halberdier'
+  | 'vault_marksman'
+  | 'royal_seraph'
+  | 'reliquary_keeper'
+  | 'marble_sentinel'
+  | 'spire_commander';
+
+export type UnitKind = HealthyUnitKind | InfectedUnitKind | CanterlotUnitKind;
 
 export type HealthyTowerKind =
   | 'barricade'
@@ -43,7 +54,13 @@ export type InfectedTowerKind =
   | 'spore_stalk'
   | 'siege_hive';
 
-export type TowerKind = HealthyTowerKind | InfectedTowerKind;
+export type CanterlotTowerKind =
+  | 'canterlot_gate'
+  | 'solar_obelisk'
+  | 'relic_vault'
+  | 'desert_obelisk';
+
+export type TowerKind = HealthyTowerKind | InfectedTowerKind | CanterlotTowerKind;
 
 export type UnitStance = 'advance' | 'hold' | 'retreat' | 'harvest';
 
@@ -93,7 +110,10 @@ export type AbilityId =
   | 'solar_flare'
   | 'hysteria_shriek'
   | 'burrow_eruption'
-  | 'miasma_cloud';
+  | 'miasma_cloud'
+  | 'gate_seal'
+  | 'relic_barrage'
+  | 'spire_deploy';
 
 export interface UnitSpec {
   kind: UnitKind;
@@ -196,6 +216,7 @@ export interface CombatUnit {
   stance: UnitStance;
   selected: boolean;
   orderX: number | null;
+  orderElevation?: ElevationLayer;
   orderTargetId: number | null;
   orderNodeId: number | null;
   attackTimer: number;
@@ -225,6 +246,8 @@ export interface CombatUnit {
   facingLockTimer: number;
   veteranRank: 0 | 1 | 2 | 3;
   heroSkillCooldown: number;
+  elevation: ElevationLayer;
+  hasteTimer: number; // Granted by Canterlot Reliquary Keeper aura!
 }
 
 export interface CivilianPony {
@@ -294,8 +317,11 @@ export interface BuildNode {
   id: number;
   x: number;
   biome: BiomeId;
+  elevation: ElevationLayer;
   label: string;
   tower: TowerStructure | null;
+  legacyKind?: CanterlotTowerKind; // Inherited Canterlot Day-0 landmark or buried Desert Relic!
+  isDesertRelic?: boolean;
 }
 
 export interface TowerStructure {
@@ -304,6 +330,7 @@ export interface TowerStructure {
   kind: TowerKind;
   faction: PlayableFaction;
   x: number;
+  elevation: ElevationLayer;
   hp: number;
   maxHp: number;
   level: 1 | 2;
@@ -318,6 +345,7 @@ export interface MainBase {
   faction: PlayableFaction;
   name: string;
   x: number;
+  elevation: ElevationLayer;
   hp: number;
   maxHp: number;
   attackTimer: number;
@@ -336,6 +364,7 @@ export interface Corpse {
   id: number;
   x: number;
   z: number;
+  elevation: ElevationLayer;
   faction: Faction;
   tribe: PonyTribe | 'fauna';
   unitKind: UnitKind | FaunaKind | 'civilian';
@@ -356,10 +385,11 @@ export interface Corpse {
 export interface Projectile {
   id: number;
   faction: PlayableFaction;
-  kind: 'bolt' | 'beam' | 'mortar' | 'bile' | 'spore_pod' | 'fire_bomb';
+  kind: 'bolt' | 'beam' | 'mortar' | 'bile' | 'spore_pod' | 'fire_bomb' | 'gold_lance';
   x: number;
   y: number; // vertical screen/world height above ground
   z: number;
+  elevation: ElevationLayer;
   vx: number;
   vy: number;
   gravity: number;
@@ -383,6 +413,7 @@ export interface Particle {
   x: number;
   y: number; // height above ground
   z: number;
+  elevation?: ElevationLayer;
   vx: number;
   vy: number;
   size: number;
@@ -396,6 +427,7 @@ export interface Particle {
 export interface GoreDecal {
   x: number;
   z: number;
+  elevation?: ElevationLayer;
   kind: 'blood_pool' | 'viscera' | 'scorch' | 'bile_stain' | 'bone_bits' | 'burrow_hole';
   size: number;
   seed: number;
@@ -408,6 +440,7 @@ export interface CombatVfx {
   x: number;
   y: number;
   z: number;
+  elevation?: ElevationLayer;
   x2?: number;
   y2?: number;
   facing: 1 | -1;
@@ -429,6 +462,7 @@ export interface ThreatAlert {
 export interface FloatingText {
   x: number;
   y: number;
+  elevation?: ElevationLayer;
   text: string;
   color: string;
   life: number;
@@ -486,12 +520,19 @@ export interface ChronicleEntry {
 export interface DesertCaravan {
   id: number;
   x: number;
-  capture: number; // -100 (Infected) .. +100 (Healthy)
+  capture: number; // 0..100 toward capturingFaction
+  capturingFaction: PlayableFaction | null;
   life: number;
   maxLife: number;
   pulsePhase: number;
   rewardPrimary: number;
   rewardSecondary: number;
+}
+
+export interface DiplomacyState {
+  canterlotRefugioTrust: number; // -100 (Purga) .. 0 (Neutral) .. +100 (Tregua Armada)
+  canterlotRefugioStance: DiplomacyStance;
+  playerOverrideStance: DiplomacyStance | null;
 }
 
 export interface SoundEvent {
@@ -523,7 +564,9 @@ export interface SoundEvent {
     | 'incinerate'
     | 'veteran_rank'
     | 'hero_skill'
-    | 'objective_capture';
+    | 'objective_capture'
+    | 'canterlot_chime'
+    | 'diplomacy_shift';
   x: number;
   volume?: number;
 }
@@ -531,8 +574,10 @@ export interface SoundEvent {
 export interface MatchStats {
   healthyTrained: number;
   infectedSpawned: number;
+  canterlotTrained: number;
   healthyLost: number;
   infectedSlain: number;
+  canterlotLost: number;
   civiliansAlive: number;
   civiliansLost: number;
   liveMutations: number;
@@ -542,13 +587,14 @@ export interface MatchStats {
   biomassHarvested: number;
   veinsCorrupted: number;
   towersBuilt: number;
+  relicsAwakened: number;
   maxPhaseReached: number;
   caravansCaptured: number;
 }
 
 export interface FactionEconomy {
-  primary: number; // Supplies (healthy) or Biomass (infected)
-  secondary: number; // Amber (healthy) or Spores (infected)
+  primary: number; // Supplies (healthy), Biomass (infected), Vault Gold (canterlot)
+  secondary: number; // Amber (healthy), Spores (infected), Relic Aether (canterlot)
   primaryRate: number;
   secondaryRate: number;
   populationCap: number;
@@ -570,9 +616,13 @@ export interface SelectionInspection {
 export interface WorldState {
   seed: number;
   mode: GameMode;
+  mapPreset: MapPreset;
   playerFaction: PlayableFaction | null;
   scenario: ScenarioId;
   difficulty: DifficultyId;
+  worldWidth: number;
+  biomeRefugioEnd: number;
+  biomeDesiertoEnd: number;
   time: number; // Elapsed sim seconds
   tick: number;
   paused: boolean;
@@ -587,16 +637,19 @@ export interface WorldState {
   weatherTimer: number;
   weatherIntensity: number;
 
-  // Mycelium ground coverage (0..1 per segment across world width)
+  // Mycelium ground coverage (0..1 per segment across worldWidth)
   myceliumGrid: number[];
   myceliumPercent: number;
 
-  // Factions & Main Bases
+  // Factions, Main Bases & Emergent Diplomacy
   healthyEco: FactionEconomy;
   infectedEco: FactionEconomy;
+  canterlotEco: FactionEconomy;
   healthyBase: MainBase;
   infectedBase: MainBase;
+  canterlotBase: MainBase | null; // Active when mapPreset === 'canterlot_3way'
   bunker: SanctuaryBunker;
+  diplomacy: DiplomacyState;
 
   // Ability cooldowns
   abilityCooldowns: Record<AbilityId, number>;
@@ -620,16 +673,18 @@ export interface WorldState {
   combatVfx: CombatVfx[];
   threatAlerts: ThreatAlert[];
 
-  // Dynamic Desert battlefield objectives (v0.1)
+  // Dynamic Desert battlefield objectives & wildlife ecology
   caravan: DesertCaravan | null;
   amberSurgeVeinId: number | null;
   amberSurgeTimer: number;
   desertEventTimer: number;
   desertEventToggle: number;
+  faunaRespawnTimer: number;
 
   // AI commander & wave director timers
   healthyAiTimer: number;
   infectedAiTimer: number;
+  canterlotAiTimer: number;
   ambientWaveTimer: number;
   waveWarned: boolean;
   threatHornCooldown: number;
