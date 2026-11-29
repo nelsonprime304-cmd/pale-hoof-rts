@@ -7,6 +7,7 @@ import {
   issueRightClickOrder,
   trainUnit,
   triggerAbility,
+  triggerHeroSkill,
   upgradeTower,
 } from '../src/sim/commands';
 import { executeQuarantineSacrifice } from '../src/sim/contagion';
@@ -329,5 +330,103 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     for (const scorp of state.fauna.filter((f) => f.kind === 'amber_scorpion')) {
       expect(Math.abs(scorp.x - scorp.homeX)).toBeLessThanOrEqual(80);
     }
+  });
+
+  it('promotes individual combat ponies through Veterancy Ranks (★ / ★★ / ★★★) on melee & ranged kills', () => {
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      seed: 1414,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+
+    const champion = spawnUnit(state, 'guard', 1500, rng, { stance: 'hold' });
+    const baseMaxHp = champion.maxHp;
+
+    // Feed 12 weakened Erráticos so Healthy champion earns Rank 1 (3), Rank 2 (7), and Rank 3 (12)
+    for (let k = 0; k < 12; k++) {
+      const prey = spawnUnit(state, 'erratic', 1524, rng, { alerted: true, stance: 'hold' });
+      prey.hp = 8;
+      advanceSeconds(state, rng, 1.2);
+    }
+
+    expect(champion.kills).toBe(12);
+    expect(champion.veteranRank).toBe(3);
+    expect(champion.maxHp).toBeGreaterThanOrEqual(Math.round(baseMaxHp * 1.28));
+    expect(state.chronicle.some((c) => c.text.includes('LEYENDA'))).toBe(true);
+  });
+
+  it('executes active Apex Hero Signature Skills ([R]) for Healthy & Infected heroes with cooldown enforcement', () => {
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'total_collapse',
+      difficulty: 'cuarentena',
+      seed: 1515,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+
+    // 1. Healthy Hero: Arcanista de la Corona -> Edicto Solar purges viral load & heals allies
+    const crown = spawnUnit(state, 'hero_crown', 1500, rng, { stance: 'hold' });
+    const sickGuard = spawnUnit(state, 'guard', 1560, rng, { stance: 'hold' });
+    sickGuard.viralLoad = 80;
+    sickGuard.hp = 60;
+    const foe = spawnUnit(state, 'erratic', 1580, rng, { alerted: true, stance: 'hold' });
+
+    expect(triggerHeroSkill(state, 'healthy', rng)).toBe(true);
+    expect(crown.heroSkillCooldown).toBeGreaterThanOrEqual(25);
+    expect(sickGuard.viralLoad).toBeLessThanOrEqual(30);
+    expect(sickGuard.hp).toBeGreaterThan(100);
+    expect(foe.hp).toBeLessThan(foe.maxHp);
+    // Cannot double-cast while on cooldown
+    expect(triggerHeroSkill(state, 'healthy', rng)).toBe(false);
+
+    // 2. Infected Hero: Coloso Quimérico -> Bramido del Abismo damages enemies & heals
+    const chimera = spawnUnit(state, 'apex_chimera', 1620, rng, { alerted: true, stance: 'hold' });
+    chimera.hp = 400;
+    const prevGuardHp = sickGuard.hp;
+    expect(triggerHeroSkill(state, 'infected', rng)).toBe(true);
+    expect(chimera.heroSkillCooldown).toBeGreaterThanOrEqual(25);
+    expect(sickGuard.hp).toBeLessThan(prevGuardHp);
+    expect(chimera.hp).toBeGreaterThan(430);
+  });
+
+  it('spawns dynamic Desert Supply Caravans (capturable for resource bounty) and 2x Amber Vein Surges', () => {
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      seed: 1616,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+    for (const f of state.fauna) f.hp = 0;
+
+    // Trigger first Desert event -> Lost Supply Caravan
+    state.desertEventTimer = 0.05;
+    advanceSeconds(state, rng, 0.2);
+    expect(state.caravan).not.toBeNull();
+
+    const caravanX = state.caravan!.x;
+    const prevSum = state.healthyEco.primary;
+    const prevAmber = state.healthyEco.secondary;
+
+    // Station 2 Healthy Guards on the Caravan to claim it in ~4 seconds
+    spawnUnit(state, 'guard', caravanX - 18, rng, { stance: 'hold' });
+    spawnUnit(state, 'guard', caravanX + 18, rng, { stance: 'hold' });
+    advanceSeconds(state, rng, 5.0);
+
+    expect(state.caravan).toBeNull();
+    expect(state.stats.caravansCaptured).toBe(1);
+    expect(state.healthyEco.primary).toBeGreaterThan(prevSum + 90);
+    expect(state.healthyEco.secondary).toBeGreaterThan(prevAmber + 33);
+
+    // Trigger second Desert event -> 2x Amber Vein Surge!
+    state.desertEventTimer = 0.05;
+    advanceSeconds(state, rng, 0.2);
+    expect(state.amberSurgeVeinId).not.toBeNull();
+    expect(state.amberSurgeTimer).toBeGreaterThan(20);
   });
 });

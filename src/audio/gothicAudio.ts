@@ -289,8 +289,10 @@ export class GothicAudioEngine {
       ev.kind === 'hysteria_shriek' ||
       ev.kind === 'threat_horn' ||
       ev.kind === 'ui_click' ||
-      ev.kind === 'phase_shift';
-    const semiGlobal = ev.kind === 'burrow_rumble' || ev.kind === 'mutation';
+      ev.kind === 'phase_shift' ||
+      ev.kind === 'objective_capture';
+    const semiGlobal =
+      ev.kind === 'burrow_rumble' || ev.kind === 'mutation' || ev.kind === 'hero_skill';
 
     const rawAtten = Math.max(0, 1 - dist / 780);
     const atten = globalSound ? 1 : semiGlobal ? Math.max(0.36, rawAtten) : rawAtten;
@@ -420,6 +422,26 @@ export class GothicAudioEngine {
       case 'phase_shift':
         this.tone(out, 'sawtooth', 146.8, 110, 0.9, 0.22);
         this.tone(out, 'triangle', 220, 164.8, 0.9, 0.18);
+        break;
+      case 'veteran_rank':
+        // Solemn gothic medal fifth chime
+        this.tone(out, 'triangle', 293.66, 293.66, 0.22, 0.18, 0);
+        this.tone(out, 'triangle', 440.0, 440.0, 0.26, 0.18, 0.1);
+        this.tone(out, 'sine', 587.33, 584.0, 0.42, 0.2, 0.2);
+        break;
+      case 'hero_skill':
+        // Heavy cathedral impact + resonant heroic steel swell
+        this.tone(out, 'sine', 120, 36, 0.55, 0.42, 0);
+        this.noiseBurst(out, 460, 0.4, 0.28);
+        this.tone(out, 'sawtooth', 220, 329.6, 0.48, 0.2, 0.05);
+        this.tone(out, 'triangle', 440, 587.3, 0.52, 0.18, 0.12);
+        break;
+      case 'objective_capture':
+        // Dark-medieval brass fanfare triad for Desert Caravan capture
+        this.tone(out, 'triangle', 293.66, 293.66, 0.2, 0.22, 0);
+        this.tone(out, 'triangle', 349.23, 349.23, 0.2, 0.22, 0.12);
+        this.tone(out, 'triangle', 440.0, 440.0, 0.24, 0.24, 0.24);
+        this.tone(out, 'sine', 587.33, 585.0, 0.58, 0.26, 0.36);
         break;
       case 'ui_click':
         this.tone(out, 'triangle', 420, 260, 0.04, 0.12);

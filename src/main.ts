@@ -176,17 +176,18 @@ function frame(now: number): void {
     }
   }
 
-  // Trigger micro screen-shake on big sound events (explosions, pustule ruptures, mutations, burrow eruptions)
+  // Trigger micro screen-shake on big sound events (explosions, pustule ruptures, mutations, burrow eruptions, hero skills)
   for (const ev of state.soundQueue) {
     if (
       ev.kind === 'mortar_boom' ||
       ev.kind === 'pustule_burst' ||
       ev.kind === 'mutation' ||
-      ev.kind === 'burrow_rumble'
+      ev.kind === 'burrow_rumble' ||
+      ev.kind === 'hero_skill'
     ) {
       const camCenter = camera.x + (VIEW_W / camera.zoom) * 0.5;
       if (Math.abs(ev.x - camCenter) < 520) {
-        camera.shake = Math.min(5, camera.shake + (ev.kind === 'mortar_boom' ? 3.5 : 2.3));
+        camera.shake = Math.min(5, camera.shake + (ev.kind === 'mortar_boom' || ev.kind === 'hero_skill' ? 3.5 : 2.3));
       }
     }
   }

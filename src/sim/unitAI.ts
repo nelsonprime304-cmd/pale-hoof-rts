@@ -22,6 +22,7 @@ import {
   damageTower,
   damageUnit,
   getMyceliumAt,
+  getVeteranDamageMult,
   isLitAt,
   spawnCombatVfx,
   spawnFloatingText,
@@ -53,11 +54,44 @@ export function updateUnits(state: WorldState, dt: number, rng: SeededRng): void
     if (u.bonkCooldown > 0) u.bonkCooldown = Math.max(0, u.bonkCooldown - dt);
     if (u.slowTimer > 0) u.slowTimer = Math.max(0, u.slowTimer - dt);
     if (u.facingLockTimer > 0) u.facingLockTimer = Math.max(0, u.facingLockTimer - dt);
+    if (u.heroSkillCooldown > 0) u.heroSkillCooldown = Math.max(0, u.heroSkillCooldown - dt);
     if (u.speechTimer > 0) {
       u.speechTimer -= dt;
       if (u.speechTimer <= 0) u.speechGlyph = null;
     }
     u.lastAttackProgress = spec.attackCooldown > 0 ? Math.max(0, u.attackTimer / spec.attackCooldown) : 0;
+
+    // Atmospheric micro-feedback: wounded blood drips & critical viral spore wisps
+    if (u.hp < u.maxHp * 0.35 && rng.chance(0.055)) {
+      spawnParticle(state, {
+        x: u.x + rng.range(-5, 5),
+        y: u.altitude + rng.range(6, 13),
+        z: u.z,
+        vx: rng.range(-6, 6),
+        vy: rng.range(-4, 6),
+        size: 1.5,
+        color: u.faction === 'infected' ? PAL.bloodDark : PAL.bloodFresh,
+        life: 0.42,
+        maxLife: 0.42,
+        gravity: 165,
+        kind: 'blood',
+      });
+    }
+    if (u.faction === 'healthy' && u.viralLoad >= 68 && rng.chance(0.075)) {
+      spawnParticle(state, {
+        x: u.x + rng.range(-6, 6),
+        y: u.altitude + rng.range(10, 18),
+        z: u.z,
+        vx: rng.range(-8, 8),
+        vy: rng.range(10, 22),
+        size: 1.8,
+        color: rng.pick([PAL.bileLight, PAL.sporePale]),
+        life: 0.55,
+        maxLife: 0.55,
+        gravity: -8,
+        kind: 'spore',
+      });
+    }
 
     if (u.state === 'mutating') {
       u.vx = 0;
@@ -608,12 +642,13 @@ function runSapperEconomyAI(
     if (v && !v.corrupted && v.amberRemaining > 0) targetVein = v;
   }
   if (!targetVein) {
-    let bestD = Infinity;
+    let bestScore = Infinity;
     for (const v of state.veins) {
       if (v.corrupted || v.amberRemaining <= 0) continue;
-      const d = Math.abs(v.x - u.x);
-      if (d < bestD) {
-        bestD = d;
+      const isSurged = state.amberSurgeTimer > 0 && state.amberSurgeVeinId === v.id;
+      const d = Math.abs(v.x - u.x) - (isSurged ? 260 : 0);
+      if (d < bestScore) {
+        bestScore = d;
         targetVein = v;
       }
     }
@@ -629,7 +664,9 @@ function runSapperEconomyAI(
       u.state = 'mining';
       u.vx = 0;
       u.facing = targetVein.x >= u.x ? 1 : -1;
-      const mined = Math.min(targetVein.amberRemaining, 9.5 * dt);
+      const isSurged = state.amberSurgeTimer > 0 && state.amberSurgeVeinId === targetVein.id;
+      const mineRate = isSurged ? 19.0 : 9.5;
+      const mined = Math.min(targetVein.amberRemaining, mineRate * dt);
       targetVein.amberRemaining -= mined;
       u.carryOre += mined;
       if (u.attackTimer <= 0) {
@@ -1132,6 +1169,8 @@ function performUnitAttack(
   damageMult = 1.0,
 ): void {
   const spec = UNIT_SPECS[attacker.kind];
+  const vetMult = getVeteranDamageMult(attacker);
+  const totalDamageMult = damageMult * vetMult;
 
   // Active Trait: Errático Pack Frenzy (+10% attack speed per 2 nearby Erráticos, max +30%)
   let packMult = 1.0;
@@ -1168,7 +1207,7 @@ function performUnitAttack(
       targetX: target.x,
       targetY: target.altitude + 12,
       targetId: target.id,
-      damage: spec.attackDamage * damageMult,
+      damage: spec.attackDamage * totalDamageMult,
       armorPen: spec.armorPen,
       viralInflict: spec.viralInflict,
       splashRadius: attacker.kind === 'apex_moth' ? 32 : 0,
@@ -1178,6 +1217,7 @@ function performUnitAttack(
       color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
       cauterize: isBeam,
       slowDuration: isCrossbow ? 1.3 : 0,
+      attackerId: attacker.id,
     });
 
     emitSound(
@@ -1196,7 +1236,7 @@ function performUnitAttack(
     damageUnit(
       state,
       target,
-      spec.attackDamage * damageMult * nightDarkBonus,
+      spec.attackDamage * totalDamageMult * nightDarkBonus,
       spec.armorPen + ripperShadowPen,
       spec.viralInflict,
       attacker.faction,
@@ -1241,6 +1281,7 @@ function engageEnemyTower(
   rng: SeededRng,
 ): void {
   const spec = UNIT_SPECS[u.kind];
+  const vetMult = getVeteranDamageMult(u);
   const dist = Math.abs(tower.x - u.x);
   u.facing = tower.x >= u.x ? 1 : -1;
   if (dist <= spec.attackRange + 16) {
@@ -1272,7 +1313,7 @@ function engageEnemyTower(
           targetX: tower.x,
           targetY: 24,
           targetId: null,
-          damage: spec.attackDamage,
+          damage: spec.attackDamage * vetMult,
           armorPen: spec.armorPen,
           viralInflict: 0,
           splashRadius: 0,
@@ -1280,9 +1321,10 @@ function engageEnemyTower(
           life: 1.6,
           maxLife: 1.6,
           color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
+          attackerId: u.id,
         });
       } else {
-        damageTower(state, tower, spec.attackDamage, spec.armorPen, rng);
+        damageTower(state, tower, spec.attackDamage * vetMult, spec.armorPen, rng);
         spawnCombatVfx(state, {
           kind: u.faction === 'healthy' ? 'slash' : 'claw',
           x: tower.x - u.facing * 8,
@@ -1312,6 +1354,7 @@ function engageEnemyBase(
   rng: SeededRng,
 ): void {
   const spec = UNIT_SPECS[u.kind];
+  const vetMult = getVeteranDamageMult(u);
   const enemyBase = u.faction === 'healthy' ? state.infectedBase : state.healthyBase;
   const dist = Math.abs(enemyBase.x - u.x);
   u.facing = enemyBase.x >= u.x ? 1 : -1;
@@ -1343,7 +1386,7 @@ function engageEnemyBase(
           targetX: enemyBase.x,
           targetY: 36,
           targetId: null,
-          damage: spec.attackDamage,
+          damage: spec.attackDamage * vetMult,
           armorPen: spec.armorPen,
           viralInflict: 0,
           splashRadius: 0,
@@ -1351,10 +1394,11 @@ function engageEnemyBase(
           life: 1.6,
           maxLife: 1.6,
           color: isBeam ? PAL.tallowPale : isBile ? PAL.bileLight : PAL.parchment,
+          attackerId: u.id,
         });
         emitSound(state, isBeam ? 'beam_purge' : isBile ? 'pustule_burst' : 'crossbow', u.x, 0.55);
       } else {
-        damageBase(state, enemyBase, spec.attackDamage, rng);
+        damageBase(state, enemyBase, spec.attackDamage * vetMult, rng);
         spawnCombatVfx(state, {
           kind: u.faction === 'healthy' ? 'slash' : 'claw',
           x: enemyBase.x - u.facing * 24,

@@ -23,6 +23,7 @@ import {
   selectUnitsInRect,
   trainUnit,
   triggerAbility,
+  triggerHeroSkill,
 } from '../sim/commands';
 import { executeQuarantineSacrifice } from '../sim/contagion';
 
@@ -201,6 +202,14 @@ export class InputController {
           triggerAbility(state, faction, abId, this.hoverWorldX, this.cb.getRng());
         }
         this.cb.onHudDirty();
+        return;
+      }
+
+      // Active Apex Hero Signature Skill hotkey [R]
+      if (code === 'KeyR') {
+        if (triggerHeroSkill(state, faction, this.cb.getRng())) {
+          this.cb.onHudDirty();
+        }
         return;
       }
 

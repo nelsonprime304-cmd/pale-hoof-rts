@@ -397,8 +397,34 @@ export class GameRenderer {
 
     for (const v of state.veins) {
       const mx = Math.round((v.x / WORLD_WIDTH) * w);
+      const isSurged = state.amberSurgeTimer > 0 && state.amberSurgeVeinId === v.id;
       ctx.fillStyle = v.corrupted ? PAL.bileLight : PAL.amberGlint;
       ctx.fillRect(mx - 2, Math.round(h * 0.62), 4, 4);
+      if (isSurged) {
+        const sr = 4 + Math.round((state.time * 12) % 5);
+        ctx.strokeStyle = v.corrupted ? PAL.sporePale : PAL.tallowPale;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mx - sr, Math.round(h * 0.62) + 2 - sr, sr * 2, sr * 2);
+      }
+    }
+
+    if (state.caravan) {
+      const cx = Math.round((state.caravan.x / WORLD_WIDTH) * w);
+      const cy = Math.round(h * 0.5);
+      const col =
+        state.caravan.capture > 8
+          ? PAL.tallowPale
+          : state.caravan.capture < -8
+            ? PAL.bloodBright
+            : PAL.amberGlint;
+      ctx.fillStyle = PAL.ink;
+      ctx.fillRect(cx - 4, cy - 4, 8, 8);
+      ctx.fillStyle = col;
+      ctx.fillRect(cx - 3, cy - 3, 6, 6);
+      const cr = 5 + Math.round((state.time * 14) % 7);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cx - cr, cy - cr, cr * 2, cr * 2);
     }
 
     for (const n of state.buildNodes) {
@@ -621,10 +647,27 @@ function drawUnitStatusBars(
   const topY = baseY - (u.kind === 'apex_chimera' ? 56 : spec.isHero ? 44 : 30);
   const bx = Math.round(sx - barW / 2);
 
+  // Crisp pixel Veterancy rank stars above HP bar (always visible once promoted!)
+  if (u.veteranRank > 0) {
+    const pipGap = 5;
+    const totalW = (u.veteranRank - 1) * pipGap + 3;
+    const startX = Math.round(sx - totalW / 2);
+    const py = topY - 6;
+    const col = u.faction === 'healthy' ? PAL.tallowPale : PAL.bloodBright;
+    for (let r = 0; r < u.veteranRank; r++) {
+      const pxX = startX + r * pipGap;
+      px(ctx, pxX, py, PAL.ink, 3, 3);
+      px(ctx, pxX + 1, py - 1, col, 1, 5);
+      px(ctx, pxX - 1, py + 1, col, 5, 1);
+      px(ctx, pxX + 1, py + 1, PAL.parchment, 1, 1);
+    }
+  }
+
   const show =
     u.hp < u.maxHp ||
     u.selected ||
     spec.isHero ||
+    u.veteranRank > 0 ||
     (u.faction === 'healthy' && u.viralLoad >= 20);
   if (!show) return;
 

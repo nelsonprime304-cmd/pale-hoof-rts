@@ -339,6 +339,10 @@ body.in-game #stage-wrap {
   gap: 5px;
 }
 
+.ability-row.has-hero {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .cmd-btn {
   position: relative;
   display: flex;
@@ -373,9 +377,30 @@ body.in-game #stage-wrap {
   border-color: #5e292a;
 }
 
+.cmd-btn.ability-btn.hero-skill-btn {
+  background: linear-gradient(180deg, #3b2817, #20150d);
+  border-color: var(--tallow);
+}
+
+.cmd-btn.ability-btn.hero-skill-btn.ready .cost {
+  color: #f0ce8b;
+  font-weight: 700;
+}
+
 .cmd-btn.ability-btn.targeting {
   border-color: var(--parchment);
   background: #4e1f1f;
+}
+
+.vet-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  font-size: 9px;
+  color: #f0ce8b;
+  background: #2e2014;
+  border: 1px solid var(--tallow-dim);
+  vertical-align: middle;
 }
 
 .cmd-btn.danger-btn {
@@ -801,7 +826,7 @@ body.in-game #stage-wrap {
 
 .manual-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 6px;
   margin-bottom: 12px;
 }

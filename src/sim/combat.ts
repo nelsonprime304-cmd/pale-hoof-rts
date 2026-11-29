@@ -229,12 +229,78 @@ export function isGuardBraced(state: WorldState, u: CombatUnit): boolean {
   );
 }
 
+export function getVeteranTitle(rank: 0 | 1 | 2 | 3): string {
+  if (rank === 3) return 'Leyenda';
+  if (rank === 2) return 'Sobreviviente';
+  if (rank === 1) return 'Veterano';
+  return '';
+}
+
+export function getVeteranDamageMult(u: CombatUnit): number {
+  return 1 + u.veteranRank * 0.1;
+}
+
 export function getViralResistance(u: CombatUnit): number {
-  if (u.kind === 'purifier' || u.kind === 'hero_crown') return 0.35;
-  if (u.kind === 'hero_dawn') return 0.4;
-  if (u.kind === 'medic') return 0.65;
-  if (u.kind === 'guard') return 0.72;
-  return 1.0;
+  let base = 1.0;
+  if (u.kind === 'purifier' || u.kind === 'hero_crown') base = 0.35;
+  else if (u.kind === 'hero_dawn') base = 0.4;
+  else if (u.kind === 'medic') base = 0.65;
+  else if (u.kind === 'guard') base = 0.72;
+  const vetMult = u.veteranRank === 3 ? 0.75 : u.veteranRank === 2 ? 0.82 : u.veteranRank === 1 ? 0.9 : 1.0;
+  return base * vetMult;
+}
+
+function checkVeterancyPromotion(state: WorldState, killerUnit: CombatUnit, rng: SeededRng): void {
+  if (killerUnit.hp <= 0) return;
+  const t1 = killerUnit.faction === 'infected' ? 2 : 3;
+  const t2 = killerUnit.faction === 'infected' ? 5 : 7;
+  const t3 = killerUnit.faction === 'infected' ? 9 : 12;
+  const targetRank: 0 | 1 | 2 | 3 =
+    killerUnit.kills >= t3 ? 3 : killerUnit.kills >= t2 ? 2 : killerUnit.kills >= t1 ? 1 : 0;
+  if (targetRank <= killerUnit.veteranRank) return;
+
+  const baseMaxHp = UNIT_SPECS[killerUnit.kind].maxHp;
+  const newMaxHp = Math.round(baseMaxHp * (1 + targetRank * 0.1));
+  const hpDelta = Math.max(0, newMaxHp - killerUnit.maxHp);
+  killerUnit.veteranRank = targetRank;
+  killerUnit.maxHp = newMaxHp;
+  killerUnit.hp = Math.min(newMaxHp, killerUnit.hp + hpDelta);
+  if (killerUnit.faction === 'healthy') {
+    killerUnit.morale = Math.min(100, killerUnit.morale + 18);
+  }
+
+  const stars = '★'.repeat(targetRank);
+  const rankLabel = targetRank === 3 ? 'LEYENDA' : targetRank === 2 ? 'SOBREVIVIENTE' : 'VETERANO';
+  const color = killerUnit.faction === 'healthy' ? PAL.tallowPale : PAL.bloodBright;
+  spawnFloatingText(state, killerUnit.x, killerUnit.altitude + 28, `${stars} ${rankLabel}`, color, 1.45);
+  emitSound(state, 'veteran_rank', killerUnit.x, 0.72);
+
+  for (let i = 0; i < 10; i++) {
+    const a = rng.range(Math.PI * 0.12, Math.PI * 0.88);
+    const spd = rng.range(30, 82);
+    spawnParticle(state, {
+      x: killerUnit.x + rng.range(-6, 6),
+      y: killerUnit.altitude + 12,
+      z: killerUnit.z,
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd + 14,
+      size: 2,
+      color: killerUnit.faction === 'healthy' ? rng.pick([PAL.tallowPale, PAL.amberGlint]) : rng.pick([PAL.bloodBright, PAL.bone]),
+      life: rng.range(0.45, 0.85),
+      maxLife: 0.85,
+      gravity: 130,
+      kind: killerUnit.faction === 'healthy' ? 'spark' : 'bone',
+    });
+  }
+
+  if (targetRank === 3) {
+    const spec = UNIT_SPECS[killerUnit.kind];
+    pushChronicle(
+      state,
+      `★★★ ${killerUnit.name} (${spec.shortName}) alcanza rango LEYENDA tras ${killerUnit.kills} bajas.`,
+      killerUnit.faction === state.playerFaction ? 'info' : 'warn',
+    );
+  }
 }
 
 export function damageUnit(
@@ -257,9 +323,9 @@ export function damageUnit(
       ? DIFFICULTY_MODS[state.difficulty].enemyDamageMult
       : 1.0;
 
-  // Active Class Trait: Guard Shield Wall (+5 armor & -40% rupture splash when braced!)
+  // Active Class Trait: Guard Shield Wall (+5 armor & -40% rupture splash when braced!) + Veterancy armor
   const braced = isGuardBraced(state, target);
-  const bonusArmor = braced ? 5 : 0;
+  const bonusArmor = (braced ? 5 : 0) + target.veteranRank;
   const splashMitigation = braced && opts?.isSplash ? 0.6 : 1.0;
 
   const effectiveArmor = Math.max(0, spec.armor + bonusArmor - armorPen);
@@ -325,7 +391,10 @@ export function handleUnitDeath(
   cauterized = false,
 ): void {
   const spec = UNIT_SPECS[unit.kind];
-  if (killerUnit) killerUnit.kills += 1;
+  if (killerUnit) {
+    killerUnit.kills += 1;
+    checkVeterancyPromotion(state, killerUnit, rng);
+  }
 
   spawnGoreBurst(
     state,
@@ -715,7 +784,10 @@ export function updateProjectiles(state: WorldState, dt: number, rng: SeededRng)
           if (p.splashRadius > 0) {
             resolveSplashImpact(state, p, rng);
           } else {
-            damageUnit(state, u, p.damage, p.armorPen, p.viralInflict, p.faction, rng, undefined, {
+            const attackerUnit = p.attackerId
+              ? state.units.find((x) => x.id === p.attackerId && x.hp > 0)
+              : undefined;
+            damageUnit(state, u, p.damage, p.armorPen, p.viralInflict, p.faction, rng, attackerUnit, {
               cauterize: p.cauterize,
               slowDuration: p.slowDuration,
             });
@@ -765,6 +837,9 @@ export function updateProjectiles(state: WorldState, dt: number, rng: SeededRng)
 
 function resolveSplashImpact(state: WorldState, p: Projectile, rng: SeededRng): void {
   const enemyFaction: PlayableFaction = p.faction === 'healthy' ? 'infected' : 'healthy';
+  const attackerUnit = p.attackerId
+    ? state.units.find((x) => x.id === p.attackerId && x.hp > 0)
+    : undefined;
   emitSound(state, p.kind === 'spore_pod' ? 'pustule_burst' : 'mortar_boom', p.x, 0.9);
   spawnDecal(
     state,
@@ -811,7 +886,7 @@ function resolveSplashImpact(state: WorldState, p: Projectile, rng: SeededRng): 
         p.viralInflict * falloff,
         p.faction,
         rng,
-        undefined,
+        attackerUnit,
         { cauterize: p.kind === 'fire_bomb', isSplash: true },
       );
     }

@@ -223,6 +223,8 @@ export interface CombatUnit {
   holdAnchorX: number | null;
   lastAttackProgress: number;
   facingLockTimer: number;
+  veteranRank: 0 | 1 | 2 | 3;
+  heroSkillCooldown: number;
 }
 
 export interface CivilianPony {
@@ -374,6 +376,7 @@ export interface Projectile {
   color: string;
   cauterize?: boolean;
   slowDuration?: number;
+  attackerId?: number;
 }
 
 export interface Particle {
@@ -480,6 +483,17 @@ export interface ChronicleEntry {
   severity: 'info' | 'warn' | 'danger' | 'horror';
 }
 
+export interface DesertCaravan {
+  id: number;
+  x: number;
+  capture: number; // -100 (Infected) .. +100 (Healthy)
+  life: number;
+  maxLife: number;
+  pulsePhase: number;
+  rewardPrimary: number;
+  rewardSecondary: number;
+}
+
 export interface SoundEvent {
   kind:
     | 'crossbow'
@@ -506,7 +520,10 @@ export interface SoundEvent {
     | 'phase_shift'
     | 'burrow_rumble'
     | 'threat_horn'
-    | 'incinerate';
+    | 'incinerate'
+    | 'veteran_rank'
+    | 'hero_skill'
+    | 'objective_capture';
   x: number;
   volume?: number;
 }
@@ -526,6 +543,7 @@ export interface MatchStats {
   veinsCorrupted: number;
   towersBuilt: number;
   maxPhaseReached: number;
+  caravansCaptured: number;
 }
 
 export interface FactionEconomy {
@@ -601,6 +619,13 @@ export interface WorldState {
   props: BackgroundProp[];
   combatVfx: CombatVfx[];
   threatAlerts: ThreatAlert[];
+
+  // Dynamic Desert battlefield objectives (v0.1)
+  caravan: DesertCaravan | null;
+  amberSurgeVeinId: number | null;
+  amberSurgeTimer: number;
+  desertEventTimer: number;
+  desertEventToggle: number;
 
   // AI commander & wave director timers
   healthyAiTimer: number;

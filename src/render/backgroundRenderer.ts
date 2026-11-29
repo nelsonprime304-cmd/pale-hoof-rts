@@ -19,10 +19,12 @@ import { PAL, lerpHex } from '../core/palette';
 import type {
   BackgroundProp,
   BuildNode,
+  DesertCaravan,
   MineralVein,
   TowerStructure,
   WorldState,
 } from '../core/types';
+import { canConstructTower } from '../sim/commands';
 import { BAYER_4X4, pEllipse, pLine, px } from './pixelCanvas';
 
 /**
@@ -380,10 +382,16 @@ export function renderGroundAndStructures(
     drawInfectedMainBase(ctx, state, Math.round(INFECTED_BASE_X - camX));
   }
 
-  // 7. Desert Mineral Veins (Amber Quartz or Corrupted Spore Vents!)
+  // 7. Desert Mineral Veins (Amber Quartz, Corrupted Spore Vents, or 2x Amber Surge!)
   for (const v of state.veins) {
     if (v.x < camX - 50 || v.x > camX + viewW + 50) continue;
-    drawMineralVein(ctx, v, Math.round(v.x - camX), zToScreenY(v.z), state.time);
+    const isSurged = state.amberSurgeTimer > 0 && state.amberSurgeVeinId === v.id;
+    drawMineralVein(ctx, v, Math.round(v.x - camX), zToScreenY(v.z), state.time, isSurged);
+  }
+
+  // 7b. Dynamic Contested Desert Objective: Lost Canterlot Supply Caravan!
+  if (state.caravan && state.caravan.x > camX - 70 && state.caravan.x < camX + viewW + 70) {
+    drawDesertCaravan(ctx, state.caravan, Math.round(state.caravan.x - camX), state.time);
   }
 
   // 8. Tactical Build Nodes & All 10 Constructed Gothic Towers / Organic Structures!
@@ -391,6 +399,83 @@ export function renderGroundAndStructures(
     if (node.x < camX - 70 || node.x > camX + viewW + 70) continue;
     drawBuildNodeAndTower(ctx, state, node, Math.round(node.x - camX));
   }
+}
+
+function drawDesertCaravan(
+  ctx: CanvasRenderingContext2D,
+  caravan: DesertCaravan,
+  sx: number,
+  time: number,
+): void {
+  const y = ROAD_TOP_Y + 26;
+  const pulse = Math.sin(time * 5.2 + caravan.pulsePhase);
+
+  // Ground capture zone ring (tug-of-war faction tint)
+  const zoneCol =
+    caravan.capture > 8
+      ? PAL.tallowMid
+      : caravan.capture < -8
+        ? PAL.bloodMid
+        : PAL.boneShadow;
+  pEllipse(ctx, sx, y + 3, 28 + Math.round(pulse * 2), 7, zoneCol);
+  pEllipse(ctx, sx, y + 3, 24, 5, PAL.sandDark);
+
+  // Wrecked Canterlot-era armored supply wagon (weathered dark wood + brass trim)
+  px(ctx, sx - 20, y - 16, PAL.ink, 40, 14);
+  px(ctx, sx - 19, y - 15, PAL.woodDark, 38, 12);
+  px(ctx, sx - 18, y - 14, PAL.woodMid, 36, 5);
+  // Gilded Canterlot crest plate & iron strapping
+  px(ctx, sx - 12, y - 15, PAL.ironMid, 2, 12);
+  px(ctx, sx + 10, y - 15, PAL.ironMid, 2, 12);
+  px(ctx, sx - 4, y - 13, PAL.tallowMid, 8, 6);
+  px(ctx, sx - 2, y - 12, PAL.amberGlint, 4, 4);
+  // Arched weathered canvas canopy remnant
+  px(ctx, sx - 16, y - 22, PAL.ink, 24, 7);
+  px(ctx, sx - 15, y - 21, PAL.boneShadow, 22, 5);
+  px(ctx, sx - 14, y - 20, PAL.parchment, 18, 2);
+
+  // Spilled supply crates & amber chest beside wagon
+  px(ctx, sx + 14, y - 8, PAL.ink, 9, 8);
+  px(ctx, sx + 15, y - 7, PAL.woodLight, 7, 6);
+  px(ctx, sx + 17, y - 6, PAL.amberGlint, 3, 2);
+
+  // Broken spoke wheels
+  pEllipse(ctx, sx - 12, y - 2, 6, 6, PAL.ink);
+  pEllipse(ctx, sx - 12, y - 2, 4, 4, PAL.woodLight);
+  px(ctx, sx - 13, y - 3, PAL.ironLight, 2, 2);
+  pEllipse(ctx, sx + 11, y - 1, 5, 5, PAL.ink);
+  pEllipse(ctx, sx + 11, y - 1, 3, 3, PAL.woodMid);
+
+  // Fluttering distress pennant on broken mast
+  const wave = Math.round(Math.sin(time * 6.5) * 2);
+  px(ctx, sx - 16, y - 38, PAL.ironMid, 2, 18);
+  px(ctx, sx - 14, y - 37, PAL.tallowBright, 11, 5);
+  px(ctx, sx - 5, y - 36 + wave, PAL.tallowMid, 5, 4);
+
+  // Tug-of-war capture progress bar (-100 Infected <-> +100 Healthy)
+  const barW = 44;
+  const bx = Math.round(sx - barW / 2);
+  const by = y - 47;
+  px(ctx, bx - 1, by - 1, PAL.ink, barW + 2, 6);
+  px(ctx, bx, by, PAL.abyss, barW, 4);
+  const midX = Math.round(bx + barW / 2);
+  px(ctx, midX, by, PAL.boneShadow, 1, 4);
+  if (caravan.capture > 0) {
+    const fw = Math.round((caravan.capture / 100) * (barW / 2));
+    px(ctx, midX, by, PAL.tallowPale, fw, 4);
+  } else if (caravan.capture < 0) {
+    const fw = Math.round((-caravan.capture / 100) * (barW / 2));
+    px(ctx, midX - fw, by, PAL.bloodBright, fw, 4);
+  }
+
+  ctx.font = 'bold 7px monospace';
+  ctx.textAlign = 'center';
+  const secLeft = Math.max(0, Math.ceil(caravan.life));
+  const label = `★ CARAVANA ${secLeft}s`;
+  ctx.fillStyle = PAL.ink;
+  ctx.fillText(label, sx + 1, by - 3);
+  ctx.fillStyle = pulse > 0 ? PAL.tallowPale : PAL.amberGlint;
+  ctx.fillText(label, sx, by - 4);
 }
 
 function drawBackgroundProp(
@@ -715,7 +800,14 @@ function drawMineralVein(
   sx: number,
   sy: number,
   time: number,
+  isSurged: boolean,
 ): void {
+  // Amber Surge warm golden ground ring!
+  if (isSurged) {
+    const sp = Math.round(Math.sin(time * 6) * 2);
+    pEllipse(ctx, sx, sy, 20 + sp, 7, v.corrupted ? PAL.bileMid : PAL.tallowMid);
+  }
+
   // Cracked stone base
   pEllipse(ctx, sx, sy, 15, 5, PAL.sandAbyss);
   pEllipse(ctx, sx, sy - 1, 12, 4, PAL.slateDark);
@@ -730,11 +822,11 @@ function drawMineralVein(
   } else {
     // Faceted warm Amber-Quartz crystals (size scales with remaining Amber)
     const ratio = Math.max(0.15, v.amberRemaining / v.amberMax);
-    const h1 = Math.round(18 * ratio);
-    const h2 = Math.round(13 * ratio);
+    const h1 = Math.round((isSurged ? 22 : 18) * ratio);
+    const h2 = Math.round((isSurged ? 16 : 13) * ratio);
     px(ctx, sx - 4, sy - h1, PAL.amberDark, 6, h1);
-    px(ctx, sx - 3, sy - h1 + 1, PAL.amberMid, 4, h1 - 2);
-    px(ctx, sx - 2, sy - h1 + 1, PAL.amberGlint, 2, Math.max(2, h1 - 5));
+    px(ctx, sx - 3, sy - h1 + 1, isSurged ? PAL.amberLight : PAL.amberMid, 4, h1 - 2);
+    px(ctx, sx - 2, sy - h1 + 1, isSurged ? PAL.tallowPale : PAL.amberGlint, 2, Math.max(2, h1 - 4));
 
     px(ctx, sx + 3, sy - h2, PAL.amberDark, 5, h2);
     px(ctx, sx + 4, sy - h2 + 1, PAL.amberLight, 3, h2 - 2);
@@ -746,6 +838,15 @@ function drawMineralVein(
       px(ctx, sx - 12, sy - 24, PAL.ink, 24, 4);
       px(ctx, sx - 11, sy - 23, PAL.bileLight, Math.round((v.corruptProgress / 100) * 22), 2);
     }
+  }
+
+  if (isSurged) {
+    ctx.font = 'bold 7px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = PAL.ink;
+    ctx.fillText('✦ ×2', sx + 1, sy - 25);
+    ctx.fillStyle = v.corrupted ? PAL.sporePale : PAL.tallowPale;
+    ctx.fillText('✦ ×2', sx, sy - 26);
   }
 }
 
@@ -772,9 +873,24 @@ function drawBuildNodeAndTower(
   }
 
   if (!node.tower) {
-    // Empty build plinth cross-mark so player immediately spots buildable nodes!
-    px(ctx, sx - 4, y - 1, PAL.boneShadow, 8, 1);
-    px(ctx, sx - 1, y - 3, PAL.boneShadow, 2, 5);
+    // Subtle buildable pulse if player can construct a starter tower on this node!
+    const pf = state.playerFaction;
+    const canBuildHere =
+      pf !== null &&
+      canConstructTower(state, pf, node.id, pf === 'healthy' ? 'barricade' : 'bone_wall').ok;
+    const pulseOn = canBuildHere && Math.sin(state.time * 4.5 + node.id) > -0.1;
+
+    if (pulseOn) {
+      const col = pf === 'healthy' ? PAL.tallowBright : PAL.bloodFresh;
+      px(ctx, sx - 19, y - 5, col, 4, 1);
+      px(ctx, sx + 15, y - 5, col, 4, 1);
+      px(ctx, sx - 4, y - 1, col, 8, 1);
+      px(ctx, sx - 1, y - 3, col, 2, 5);
+    } else {
+      // Empty build plinth cross-mark so player immediately spots buildable nodes!
+      px(ctx, sx - 4, y - 1, PAL.boneShadow, 8, 1);
+      px(ctx, sx - 1, y - 3, PAL.boneShadow, 2, 5);
+    }
     return;
   }
 
@@ -789,40 +905,68 @@ function drawTowerStructure(
   time: number,
 ): void {
   const pulse = Math.round(Math.sin(time * 5 + t.id) * 1.2);
+  const lv2 = t.level === 2;
   let topY = y - 48;
 
   switch (t.kind) {
     case 'barricade': {
-      topY = y - 32;
-      px(ctx, sx - 15, y - 26, PAL.ink, 30, 26);
-      px(ctx, sx - 14, y - 25, PAL.woodMid, 28, 25);
+      topY = lv2 ? y - 38 : y - 32;
+      const h = lv2 ? 32 : 26;
+      px(ctx, sx - 15, y - h, PAL.ink, 30, h);
+      px(ctx, sx - 14, y - h + 1, PAL.woodMid, 28, h - 1);
       px(ctx, sx - 14, y - 20, PAL.ironMid, 28, 4);
       px(ctx, sx - 14, y - 10, PAL.ironDark, 28, 4);
+      if (lv2) {
+        // Level II reinforced iron battlements & top spikes + tallow brazier
+        px(ctx, sx - 16, y - 33, PAL.ironLight, 32, 4);
+        px(ctx, sx - 14, y - 36, PAL.ironMid, 7, 4);
+        px(ctx, sx - 3, y - 36, PAL.ironMid, 6, 4);
+        px(ctx, sx + 7, y - 36, PAL.ironMid, 7, 4);
+        px(ctx, sx - 2, y - 38, PAL.tallowBright, 4, 2);
+      }
       // Forward iron spikes
-      for (let sy = -22; sy <= -6; sy += 7) {
-        pLine(ctx, sx + 13, y + sy, sx + 21, y + sy - 2, PAL.ironLight, 2);
+      for (let sy = lv2 ? -28 : -22; sy <= -6; sy += 7) {
+        pLine(ctx, sx + 13, y + sy, sx + (lv2 ? 23 : 21), y + sy - 2, PAL.ironLight, 2);
       }
       break;
     }
     case 'watchtower': {
-      topY = y - 64;
+      topY = lv2 ? y - 74 : y - 64;
       px(ctx, sx - 13, y - 56, PAL.ink, 26, 56);
-      px(ctx, sx - 12, y - 55, PAL.woodDark, 24, 55);
-      px(ctx, sx - 10, y - 54, PAL.woodMid, 4, 54);
-      px(ctx, sx + 6, y - 54, PAL.woodMid, 4, 54);
+      px(ctx, sx - 12, y - 55, lv2 ? PAL.slateDark : PAL.woodDark, 24, 55);
+      px(ctx, sx - 10, y - 54, lv2 ? PAL.slateMid : PAL.woodMid, 4, 54);
+      px(ctx, sx + 6, y - 54, lv2 ? PAL.slateMid : PAL.woodMid, 4, 54);
       // Platform & pitched roof
       px(ctx, sx - 16, y - 44, PAL.slateMid, 32, 6);
       px(ctx, sx - 15, y - 62, PAL.ironDark, 30, 7);
+      if (lv2) {
+        // Level II iron spire, twin crossbow bay & fluttering gold-tallow pennant
+        px(ctx, sx - 18, y - 45, PAL.ironLight, 36, 2);
+        px(ctx, sx - 11, y - 68, PAL.ironMid, 22, 6);
+        px(ctx, sx + 2, y - 54, PAL.woodLight, 15, 2);
+        const wv = Math.round(Math.sin(time * 6 + t.id));
+        px(ctx, sx - 1, y - 76, PAL.ironLight, 2, 10);
+        px(ctx, sx + 1, y - 75, PAL.tallowBright, 10, 4);
+        px(ctx, sx + 7, y - 74 + wv, PAL.tallowMid, 5, 3);
+      }
       // Mounted crossbow & warm hanging lantern
       px(ctx, sx + 2, y - 49, PAL.woodLight, 14, 3);
       px(ctx, sx - 15, y - 36, PAL.tallowBright, 4, 5);
       break;
     }
     case 'medbay': {
-      topY = y - 44;
+      topY = lv2 ? y - 52 : y - 44;
       px(ctx, sx - 16, y - 34, PAL.ink, 32, 34);
       px(ctx, sx - 15, y - 33, PAL.boneShadow, 30, 33);
       px(ctx, sx - 14, y - 32, PAL.parchment, 28, 20);
+      if (lv2) {
+        // Level II gothic arched sanctuary roof & gilded solar crest + twin lanterns
+        px(ctx, sx - 18, y - 39, PAL.ironDark, 36, 6);
+        px(ctx, sx - 12, y - 44, PAL.slateMid, 24, 5);
+        px(ctx, sx - 3, y - 49, PAL.tallowPale, 6, 5);
+        px(ctx, sx - 17, y - 24, PAL.tallowBright, 3, 5);
+        px(ctx, sx + 14, y - 24, PAL.tallowBright, 3, 5);
+      }
       // Dark crimson quarantine cross
       px(ctx, sx - 2, y - 28, PAL.bloodFresh, 4, 12);
       px(ctx, sx - 6, y - 24, PAL.bloodFresh, 12, 4);
@@ -831,76 +975,148 @@ function drawTowerStructure(
       break;
     }
     case 'pyre_beacon': {
-      topY = y - 68;
+      topY = lv2 ? y - 78 : y - 68;
       px(ctx, sx - 10, y - 52, PAL.ink, 20, 52);
       px(ctx, sx - 9, y - 51, PAL.slateDark, 18, 51);
       px(ctx, sx - 14, y - 56, PAL.ironMid, 28, 7);
-      // Blazing tallow-gold pyre flames!
       const fl = Math.floor(time * 10 + t.id) % 3;
-      px(ctx, sx - 10, y - 66 - fl, PAL.tallowDeep, 20, 12 + fl);
-      px(ctx, sx - 7, y - 70 + (fl % 2), PAL.tallowMid, 14, 14);
-      px(ctx, sx - 4, y - 66, PAL.tallowBright, 8, 10);
-      px(ctx, sx - 2, y - 63, PAL.tallowPale, 4, 5);
+      if (lv2) {
+        // Level II twin side braziers & soaring pyre!
+        px(ctx, sx - 20, y - 48, PAL.ironDark, 8, 5);
+        px(ctx, sx + 12, y - 48, PAL.ironDark, 8, 5);
+        px(ctx, sx - 18, y - 54 - (fl % 2), PAL.tallowBright, 4, 6);
+        px(ctx, sx + 14, y - 54 - ((fl + 1) % 2), PAL.tallowBright, 4, 6);
+        px(ctx, sx - 12, y - 74 - fl, PAL.tallowDeep, 24, 20 + fl);
+        px(ctx, sx - 8, y - 78 + (fl % 2), PAL.tallowMid, 16, 22);
+        px(ctx, sx - 5, y - 73, PAL.tallowBright, 10, 16);
+        px(ctx, sx - 2, y - 68, PAL.tallowPale, 4, 9);
+      } else {
+        // Blazing tallow-gold pyre flames!
+        px(ctx, sx - 10, y - 66 - fl, PAL.tallowDeep, 20, 12 + fl);
+        px(ctx, sx - 7, y - 70 + (fl % 2), PAL.tallowMid, 14, 14);
+        px(ctx, sx - 4, y - 66, PAL.tallowBright, 8, 10);
+        px(ctx, sx - 2, y - 63, PAL.tallowPale, 4, 5);
+      }
       break;
     }
     case 'siege_mortar': {
-      topY = y - 54;
+      topY = lv2 ? y - 60 : y - 54;
       px(ctx, sx - 17, y - 26, PAL.ink, 34, 26);
       px(ctx, sx - 16, y - 25, PAL.slateMid, 32, 25);
-      // Heavy angled cast-iron mortar barrel
-      pLine(ctx, sx - 6, y - 24, sx + 12, y - 46, PAL.ironDark, 10);
-      pLine(ctx, sx - 4, y - 25, sx + 11, y - 44, PAL.ironMid, 5);
-      px(ctx, sx + 9, y - 48, PAL.tallowMid, 6, 4);
+      if (lv2) {
+        // Level II iron-plated casemate, heavier double-banded mortar & shell stack
+        px(ctx, sx - 18, y - 29, PAL.ironDark, 36, 6);
+        px(ctx, sx - 15, y - 10, PAL.ironDark, 8, 5);
+        px(ctx, sx - 14, y - 14, PAL.ironMid, 6, 4);
+        pLine(ctx, sx - 8, y - 26, sx + 15, y - 52, PAL.ironDark, 12);
+        pLine(ctx, sx - 5, y - 27, sx + 13, y - 49, PAL.ironLight, 5);
+        px(ctx, sx + 11, y - 54, PAL.tallowBright, 7, 5);
+      } else {
+        // Heavy angled cast-iron mortar barrel
+        pLine(ctx, sx - 6, y - 24, sx + 12, y - 46, PAL.ironDark, 10);
+        pLine(ctx, sx - 4, y - 25, sx + 11, y - 44, PAL.ironMid, 5);
+        px(ctx, sx + 9, y - 48, PAL.tallowMid, 6, 4);
+      }
       break;
     }
     case 'bone_wall': {
-      topY = y - 36;
-      px(ctx, sx - 14, y - 28, PAL.bloodDry, 28, 28);
-      pEllipse(ctx, sx, y - 14, 13, 12, PAL.fleshDark);
+      topY = lv2 ? y - 42 : y - 36;
+      const h = lv2 ? 34 : 28;
+      px(ctx, sx - 14, y - h, PAL.bloodDry, 28, h);
+      pEllipse(ctx, sx, y - Math.round(h / 2), 14, Math.round(h * 0.45), PAL.fleshDark);
       for (let r = -10; r <= 10; r += 5) {
-        pLine(ctx, sx + r, y, sx + r - 3, y - 30, PAL.bone, 2);
+        pLine(ctx, sx + r, y, sx + r - 3, y - (lv2 ? 38 : 30), PAL.bone, 2);
+      }
+      if (lv2) {
+        // Level II calcified bone spears & bloody skull-crest
+        pLine(ctx, sx - 12, y - 22, sx - 22, y - 28, PAL.bone, 2);
+        pLine(ctx, sx - 12, y - 12, sx - 21, y - 15, PAL.boneShadow, 2);
+        px(ctx, sx - 5, y - 36, PAL.bloodFresh, 10, 4);
       }
       break;
     }
     case 'bile_cyst': {
-      topY = y - 54;
+      topY = lv2 ? y - 62 : y - 54;
       px(ctx, sx - 11, y - 34, PAL.bloodDry, 22, 34);
       pEllipse(ctx, sx, y - 36, 12 + pulse, 11 + pulse, PAL.fleshDark);
       pEllipse(ctx, sx - 2, y - 38, 7, 6, PAL.bileMid);
       px(ctx, sx - 4, y - 40, PAL.bileLight, 5, 4);
+      if (lv2) {
+        // Level II twin pulsing toxic bile sacs & bone spines
+        pEllipse(ctx, sx - 11, y - 45, 7 + pulse, 7, PAL.fleshMid);
+        pEllipse(ctx, sx - 11, y - 46, 4, 4, PAL.bileLight);
+        pEllipse(ctx, sx + 10, y - 44, 7 - pulse, 6, PAL.fleshMid);
+        pEllipse(ctx, sx + 10, y - 45, 4, 3, PAL.sporePale);
+        pLine(ctx, sx, y - 46, sx, y - 58, PAL.bone, 2);
+      }
       break;
     }
     case 'brood_burrow': {
-      topY = y - 38;
-      pEllipse(ctx, sx, y - 14, 18, 15, PAL.bloodDry);
-      pEllipse(ctx, sx, y - 12, 13, 11, PAL.fleshDark);
-      pEllipse(ctx, sx, y - 8, 8, 7, PAL.abyss);
+      topY = lv2 ? y - 44 : y - 38;
+      pEllipse(ctx, sx, y - 14, lv2 ? 21 : 18, lv2 ? 17 : 15, PAL.bloodDry);
+      pEllipse(ctx, sx, y - 12, lv2 ? 15 : 13, 11, PAL.fleshDark);
+      pEllipse(ctx, sx, y - 8, 9, 7, PAL.abyss);
       px(ctx, sx - 4, y - 10, PAL.bloodBright, 2, 2);
       px(ctx, sx + 3, y - 9, PAL.sporePale, 2, 2);
+      if (lv2) {
+        // Level II fanged bone jaws framing the burrow maw
+        for (let fx = -10; fx <= 10; fx += 5) {
+          px(ctx, sx + fx, y - 18, PAL.bone, 2, 5);
+        }
+        pLine(ctx, sx - 16, y - 22, sx - 21, y - 34, PAL.boneShadow, 2);
+        pLine(ctx, sx + 16, y - 22, sx + 21, y - 34, PAL.boneShadow, 2);
+      }
       break;
     }
     case 'spore_stalk': {
-      topY = y - 62;
+      topY = lv2 ? y - 70 : y - 62;
       px(ctx, sx - 6, y - 50, PAL.rotDark, 12, 50);
       pEllipse(ctx, sx, y - 50, 14 + pulse, 7, PAL.bileDark);
       pEllipse(ctx, sx, y - 52, 10, 4, PAL.bileLight);
       px(ctx, sx - 4, y - 53, PAL.sporePale, 3, 2);
       px(ctx, sx + 3, y - 52, PAL.bloodFresh, 3, 2);
+      if (lv2) {
+        // Level II twin-tiered fungal crown & hanging spore sacs
+        px(ctx, sx - 4, y - 62, PAL.rotMid, 8, 12);
+        pEllipse(ctx, sx, y - 62, 11 + pulse, 5, PAL.bileMid);
+        px(ctx, sx - 4, y - 64, PAL.sporePale, 8, 2);
+        px(ctx, sx - 11, y - 43, PAL.bileLight, 2, 6);
+        px(ctx, sx + 9, y - 43, PAL.bileLight, 2, 6);
+      }
       break;
     }
     case 'siege_hive': {
-      topY = y - 60;
-      pEllipse(ctx, sx, y - 24, 17, 22, PAL.bloodDry);
-      pEllipse(ctx, sx, y - 28, 12 + pulse, 16, PAL.fleshMid);
+      topY = lv2 ? y - 68 : y - 60;
+      pEllipse(ctx, sx, y - 24, lv2 ? 20 : 17, 22, PAL.bloodDry);
+      pEllipse(ctx, sx, y - 28, (lv2 ? 14 : 12) + pulse, 16, PAL.fleshMid);
       pLine(ctx, sx + 2, y - 34, sx - 12, y - 52, PAL.bloodDark, 8);
       px(ctx, sx - 15, y - 55, PAL.bileLight, 6, 5);
+      if (lv2) {
+        // Level II rib-plated armored carapace & twin bio-mortar throats
+        pLine(ctx, sx - 2, y - 38, sx - 16, y - 62, PAL.bloodMid, 6);
+        px(ctx, sx - 19, y - 64, PAL.sporePale, 5, 4);
+        pLine(ctx, sx - 14, y - 12, sx - 10, y - 38, PAL.bone, 2);
+        pLine(ctx, sx + 14, y - 12, sx + 10, y - 38, PAL.bone, 2);
+      }
       break;
     }
   }
 
+  // Structural damage cracks when below 50% HP!
+  if (t.hp < t.maxHp * 0.5) {
+    const crackCol = t.faction === 'healthy' ? PAL.ink : PAL.bloodBright;
+    pLine(ctx, sx - 8, y - 22, sx - 2, y - 12, crackCol, 2);
+    pLine(ctx, sx + 6, y - 28, sx + 1, y - 16, crackCol, 1);
+    if (t.hp < t.maxHp * 0.25) {
+      px(ctx, sx - 5, y - 18, PAL.abyss, 4, 4);
+      px(ctx, sx + 3, y - 14, PAL.bloodDark, 4, 3);
+    }
+  }
+
   // Tier II gilded / calcified crown pip
-  if (t.level === 2) {
-    px(ctx, sx - 5, topY - 4, t.faction === 'healthy' ? PAL.tallowPale : PAL.bloodBright, 10, 2);
+  if (lv2) {
+    px(ctx, sx - 6, topY - 4, PAL.ink, 12, 4);
+    px(ctx, sx - 5, topY - 3, t.faction === 'healthy' ? PAL.tallowPale : PAL.bloodBright, 10, 2);
   }
 
   if (t.hitFlash > 0) {

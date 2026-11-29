@@ -201,6 +201,8 @@ export function spawnUnit(
     holdAnchorX: stance === 'hold' ? x : null,
     lastAttackProgress: 0,
     facingLockTimer: 0,
+    veteranRank: 0,
+    heroSkillCooldown: 0,
   };
 
   state.units.push(unit);
@@ -422,6 +424,12 @@ export function createInitialWorldState(options: {
     combatVfx: [],
     threatAlerts: [],
 
+    caravan: null,
+    amberSurgeVeinId: null,
+    amberSurgeTimer: 0,
+    desertEventTimer: isOutbreak ? 78 : 42,
+    desertEventToggle: 0,
+
     healthyAiTimer: 3.5,
     infectedAiTimer: 4.5,
     ambientWaveTimer: isOutbreak ? 38 : isSiege ? 20 : 12,
@@ -447,6 +455,7 @@ export function createInitialWorldState(options: {
       veinsCorrupted: 0,
       towersBuilt: 0,
       maxPhaseReached: sc.startPhase,
+      caravansCaptured: 0,
     },
     settings: {
       ditherLighting: true,

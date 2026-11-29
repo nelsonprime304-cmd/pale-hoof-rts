@@ -2,10 +2,11 @@ import {
   ABILITY_SPECS,
   DAY_CYCLE_SECONDS,
   MYCELIUM_SEGMENTS,
+  WORLD_WIDTH,
 } from '../core/constants';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
-import { emitSound, pushChronicle, spawnUnit } from '../core/state';
+import { allocateId, emitSound, pushChronicle, pushThreatAlert, spawnUnit } from '../core/state';
 import type { AbilityId, WorldState } from '../core/types';
 import { updateCivilians, updateFauna } from './backgroundAI';
 import {
@@ -47,23 +48,27 @@ export function stepSimulation(state: WorldState, dt: number, rng: SeededRng): v
   // 4. Ability Cooldowns & Active Zone Effects (including Telegraphed Burrow Eruption!)
   updateAbilitiesAndZones(state, dt, rng);
 
-  // 5. Passive & Asymmetric Vein/Mycelium Economy
+  // 5. Dynamic Neutral Desert Objectives (Contested Caravans & Amber Vein Surges!)
+  updateDesertEvents(state, dt, rng);
+
+  // 6. Passive & Asymmetric Vein/Mycelium Economy
   updateEconomyAndVeins(state, dt, rng);
 
-  // 6. Living Background Ecosystems (Sanctuary Civilians & Desert Fauna)
+  // 7. Living Background Ecosystems (Sanctuary Civilians & Desert Fauna)
   updateCivilians(state, dt, rng);
   updateFauna(state, dt, rng);
 
-  // 7. Individual Pony Combat AI, Contagion/Mutations, Towers & Projectiles
+  // 8. Individual Pony Combat AI, Contagion/Mutations, Towers & Projectiles
   updateUnits(state, dt, rng);
   updateContagionAndCorpses(state, dt, rng);
   updateTowersAndBases(state, dt, rng);
   updateProjectiles(state, dt, rng);
 
-  // 8. Strategic AI Commanders & Wave Director
+  // 9. Strategic AI Commanders & Wave Director
   updateCommanderAI(state, dt, rng);
 
-  // 9. Transient VFX, Threat Alerts, Props Shake, Beacons, Particles & Floating Texts
+  // 10. Subtle Atmospheric Biome Motes + Transient VFX
+  emitBiomeAmbientMotes(state, rng);
   updateTransientEffects(state, dt);
 }
 
@@ -304,10 +309,178 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
   }
 }
 
+function updateDesertEvents(state: WorldState, dt: number, rng: SeededRng): void {
+  // 1. Active Amber Vein Surge timer + warm golden mineral glints
+  if (state.amberSurgeTimer > 0) {
+    state.amberSurgeTimer = Math.max(0, state.amberSurgeTimer - dt);
+    const vein = state.veins.find((v) => v.id === state.amberSurgeVeinId);
+    if (vein && rng.chance(0.28)) {
+      spawnParticle(state, {
+        x: vein.x + rng.range(-12, 12),
+        y: rng.range(6, 18),
+        z: vein.z,
+        vx: rng.range(-10, 10),
+        vy: rng.range(18, 42),
+        size: 2,
+        color: vein.corrupted ? PAL.sporePale : rng.pick([PAL.amberGlint, PAL.tallowPale]),
+        life: 0.55,
+        maxLife: 0.55,
+        gravity: -10,
+        kind: vein.corrupted ? 'spore' : 'spark',
+      });
+    }
+    if (state.amberSurgeTimer <= 0) {
+      state.amberSurgeVeinId = null;
+    }
+  }
+
+  // 2. Active Lost Supply Caravan tug-of-war capture objective
+  if (state.caravan) {
+    const c = state.caravan;
+    c.pulsePhase += dt * 3.2;
+    c.life -= dt;
+
+    let healthyPower = 0;
+    let infectedPower = 0;
+    for (const u of state.units) {
+      if (u.hp <= 0 || u.state === 'mutating') continue;
+      if (Math.abs(u.x - c.x) <= 95 && u.altitude < 45) {
+        if (u.faction === 'healthy') healthyPower += 1;
+        else infectedPower += 1;
+      }
+    }
+
+    const diff = healthyPower - infectedPower;
+    if (diff > 0) {
+      c.capture = Math.min(100, c.capture + Math.min(2.6, diff) * 14 * dt);
+    } else if (diff < 0) {
+      c.capture = Math.max(-100, c.capture - Math.min(2.6, -diff) * 14 * dt);
+    } else if (Math.abs(c.capture) > 0.5) {
+      c.capture -= Math.sign(c.capture) * 4 * dt;
+    }
+
+    if (c.capture >= 100) {
+      state.healthyEco.primary += c.rewardPrimary;
+      state.healthyEco.secondary += c.rewardSecondary;
+      state.stats.amberHarvested += c.rewardSecondary;
+      state.stats.caravansCaptured += 1;
+      emitSound(state, 'objective_capture', c.x, 0.95);
+      spawnFloatingText(
+        state,
+        c.x,
+        36,
+        `+${c.rewardPrimary} SUM +${c.rewardSecondary} ÁMBAR`,
+        PAL.tallowPale,
+        1.8,
+      );
+      for (let i = 0; i < 16; i++) {
+        const a = rng.range(Math.PI * 0.1, Math.PI * 0.9);
+        const spd = rng.range(36, 95);
+        spawnParticle(state, {
+          x: c.x + rng.range(-12, 12),
+          y: 12,
+          z: 0.45,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd + 14,
+          size: 2.5,
+          color: rng.pick([PAL.tallowPale, PAL.amberGlint, PAL.parchment]),
+          life: 0.75,
+          maxLife: 0.75,
+          gravity: 135,
+          kind: 'spark',
+        });
+      }
+      pushChronicle(
+        state,
+        `★ ¡Caravana de Canterlot rescatada! (+${c.rewardPrimary} Suministros, +${c.rewardSecondary} Ámbar).`,
+        'info',
+      );
+      state.caravan = null;
+      return;
+    }
+
+    if (c.capture <= -100) {
+      const bioGain = Math.round(c.rewardPrimary * 0.92);
+      state.infectedEco.primary += bioGain;
+      state.infectedEco.secondary += c.rewardSecondary;
+      state.stats.biomassHarvested += bioGain;
+      state.stats.caravansCaptured += 1;
+      addMyceliumAt(state, c.x, 0.24, 75);
+      emitSound(state, 'objective_capture', c.x, 0.95);
+      spawnFloatingText(
+        state,
+        c.x,
+        36,
+        `+${bioGain} BIO +${c.rewardSecondary} ESP`,
+        PAL.bloodBright,
+        1.8,
+      );
+      spawnGoreBurst(state, c.x, 12, 0.45, 18, rng, true);
+      pushChronicle(
+        state,
+        `☣ ¡La horda devora la Caravana perdida! (+${bioGain} Biomasa, +${c.rewardSecondary} Esporas).`,
+        'horror',
+      );
+      state.caravan = null;
+      return;
+    }
+
+    if (c.life <= 0) {
+      pushChronicle(state, 'La caravana del Desierto quedó sepultada bajo las cenizas.', 'info');
+      state.caravan = null;
+    }
+    return;
+  }
+
+  // 3. Schedule next dynamic Neutral Desert event (alternates Caravan <-> Amber Vein Surge)
+  state.desertEventTimer -= dt;
+  if (state.desertEventTimer <= 0) {
+    state.desertEventTimer = rng.range(76, 98);
+    const isCaravan = state.desertEventToggle % 2 === 0;
+    state.desertEventToggle += 1;
+
+    if (isCaravan) {
+      const spawnX = Math.round(rng.range(1440, 2140));
+      state.caravan = {
+        id: allocateId(state),
+        x: spawnX,
+        capture: 0,
+        life: 68,
+        maxLife: 68,
+        pulsePhase: 0,
+        rewardPrimary: 95,
+        rewardSecondary: 35,
+      };
+      emitSound(state, 'threat_horn', spawnX, 0.6);
+      pushThreatAlert(state, spawnX, '★ CARAVANA PERDIDA', 'warn', 6.0);
+      pushChronicle(
+        state,
+        '★ ¡Caravana de Suministros avistada en el Desierto! Controla el terreno para reclamar el botín.',
+        'warn',
+      );
+    } else if (state.veins.length > 0) {
+      const richVeins = state.veins.filter((v) => v.amberRemaining > 20);
+      const chosen = richVeins.length > 0 ? rng.pick(richVeins) : rng.pick(state.veins);
+      if (chosen.amberRemaining < 40) {
+        chosen.amberRemaining = Math.min(chosen.amberMax, chosen.amberRemaining + 95);
+      }
+      state.amberSurgeVeinId = chosen.id;
+      state.amberSurgeTimer = 26;
+      emitSound(state, 'mine_clink', chosen.x, 0.75);
+      pushThreatAlert(state, chosen.x, '✦ AFLORAMIENTO ÁMBAR', 'warn', 5.5);
+      pushChronicle(
+        state,
+        '✦ Afloramiento de Ámbar Rico en el Desierto: extracción y esporas ×2 durante 26s.',
+        'info',
+      );
+    }
+  }
+}
+
 function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): void {
   const phaseBonus = 1 + (state.outbreakPhase - 1) * 0.12;
 
-  const healthyAmberRate = 1.38 * phaseBonus;
+  const healthyAmberRate = 1.15 * phaseBonus;
   state.healthyEco.secondaryRate = Number(healthyAmberRate.toFixed(1));
   state.healthyEco.secondary += healthyAmberRate * dt;
 
@@ -317,15 +490,16 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
   }
   state.myceliumPercent = Math.round((mycSum / MYCELIUM_SEGMENTS) * 100);
 
-  let corruptedCount = 0;
+  let corruptedPower = 0;
   for (const v of state.veins) {
     v.pulsePhase += dt * 2.5;
     if (v.corrupted) {
-      corruptedCount += 1;
+      const isSurged = state.amberSurgeTimer > 0 && state.amberSurgeVeinId === v.id;
+      corruptedPower += isSurged ? 2 : 1;
       v.sporeTickTimer += dt;
       if (v.sporeTickTimer >= 1.2) {
         v.sporeTickTimer = 0;
-        addMyceliumAt(state, v.x, 0.022, 60);
+        addMyceliumAt(state, v.x, isSurged ? 0.038 : 0.022, 60);
         if (rng.chance(0.6)) {
           spawnParticle(state, {
             x: v.x + rng.range(-8, 8),
@@ -346,12 +520,63 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
   }
 
   const extraMyc = Math.max(0, state.myceliumPercent - 20);
-  const infBiomassRate = (5.6 + (state.isNight ? 0.8 : 0)) * phaseBonus;
-  const infSporeRate = (1.25 + extraMyc * 0.028 + corruptedCount * 0.9) * phaseBonus;
+  const infBiomassRate = (7.05 + (state.isNight ? 1.25 : 0)) * phaseBonus;
+  const infSporeRate = (1.42 + extraMyc * 0.028 + corruptedPower * 0.9) * phaseBonus;
   state.infectedEco.primaryRate = Number(infBiomassRate.toFixed(1));
   state.infectedEco.secondaryRate = Number(infSporeRate.toFixed(1));
   state.infectedEco.primary += infBiomassRate * dt;
   state.infectedEco.secondary += infSporeRate * dt;
+}
+
+function emitBiomeAmbientMotes(state: WorldState, rng: SeededRng): void {
+  if (state.particles.length > 360 || !rng.chance(0.28)) return;
+  const roll = rng.next();
+  if (roll < 0.34) {
+    // Refugio drifting warm hearth ash / embers
+    spawnParticle(state, {
+      x: rng.range(140, 1140),
+      y: rng.range(18, 125),
+      z: rng.range(0.1, 0.85),
+      vx: rng.range(-8, 10),
+      vy: rng.range(4, 14),
+      size: 1.4,
+      color: rng.chance(0.32) ? PAL.tallowMid : PAL.ashLight,
+      life: 2.2,
+      maxLife: 2.2,
+      gravity: -2,
+      kind: 'smoke',
+    });
+  } else if (roll < 0.67) {
+    // Neutral Desert blowing dust wisps
+    spawnParticle(state, {
+      x: rng.range(1180, 2420),
+      y: rng.range(6, 75),
+      z: rng.range(0.15, 0.9),
+      vx: rng.range(-24, -10),
+      vy: rng.range(-3, 5),
+      size: 1.5,
+      color: rng.pick([PAL.sandLight, PAL.sandPale]),
+      life: 1.8,
+      maxLife: 1.8,
+      gravity: 0,
+      kind: 'dust',
+    });
+  } else {
+    // Infected Nest drifting dark crimson-olive spore snow
+    spawnParticle(state, {
+      x: rng.range(2460, WORLD_WIDTH - 120),
+      y: rng.range(24, 130),
+      z: rng.range(0.1, 0.9),
+      vx: rng.range(-12, 8),
+      vy: rng.range(-10, -3),
+      size: 1.7,
+      color: rng.pick([PAL.bileMid, PAL.rotLight, PAL.sporePale]),
+      life: 2.4,
+      maxLife: 2.4,
+      gravity: 0,
+      kind: 'spore',
+    });
+  }
 }
 
 function updateTransientEffects(state: WorldState, dt: number): void {

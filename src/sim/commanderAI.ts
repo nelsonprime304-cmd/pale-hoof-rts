@@ -6,9 +6,12 @@ import {
   canConstructTower,
   canTrainUnit,
   canTriggerAbility,
+  canTriggerHeroSkill,
   constructTower,
+  getActiveFactionHero,
   trainUnit,
   triggerAbility,
+  triggerHeroSkill,
   upgradeTower,
 } from './commands';
 import { executeQuarantineSacrifice } from './contagion';
@@ -88,7 +91,7 @@ function updateInfectedWaveDirector(state: WorldState, dt: number, rng: SeededRn
 
     const waveSize = Math.min(
       nestUnits.length,
-      (state.isNight ? 6 : 4) + state.outbreakPhase,
+      (state.isNight ? 7 : 5) + state.outbreakPhase,
     );
     let dispatched = 0;
     for (const u of nestUnits) {
@@ -118,10 +121,18 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
     }
   }
 
-  // 2. Commander Abilities
+  // 2. Commander Abilities & Active Hero Signature Skill
   const threatInRefugio = infectedUnits.some((u) => u.x < BIOME_REFUGIO_END - 20);
   if (threatInRefugio && canTriggerAbility(state, 'healthy', 'evacuation_bell').ok) {
     triggerAbility(state, 'healthy', 'evacuation_bell', 300, rng);
+  }
+
+  const healthyHero = getActiveFactionHero(state, 'healthy');
+  if (healthyHero && canTriggerHeroSkill(state, 'healthy').ok) {
+    const enemyNearHero = infectedUnits.some((e) => Math.abs(e.x - healthyHero.x) <= 210);
+    if (enemyNearHero) {
+      triggerHeroSkill(state, 'healthy', rng);
+    }
   }
 
   if (canTriggerAbility(state, 'healthy', 'incendiary_purge').ok) {
@@ -197,7 +208,8 @@ function runHealthyCommanderStep(state: WorldState, rng: SeededRng): void {
 
   // 5. Coordinate offensive Desert expedition when army is strong (keep 2 guarding Sanctuary)
   const combatReady = healthyUnits.filter((u) => u.kind !== 'sapper');
-  if (combatReady.length >= 6) {
+  const attackThreshold = state.scenario === 'first_outbreak' ? 6 : 8;
+  if (combatReady.length >= attackThreshold && state.time >= 20) {
     for (let i = 0; i < combatReady.length; i++) {
       const u = combatReady[i]!;
       if (u.stance === 'hold' && i >= 2) {
@@ -214,7 +226,15 @@ function runInfectedCommanderStep(state: WorldState, rng: SeededRng): void {
   const healthyUnits = state.units.filter((u) => u.faction === 'healthy' && u.hp > 0);
   const activeFrontline = infectedUnits.filter((u) => u.alerted && u.x < 2520);
 
-  // 1. Commander Abilities (only when real frontline clashes exist & off opening cooldown!)
+  // 1. Commander Abilities & Active Hero Signature Skill
+  const infHero = getActiveFactionHero(state, 'infected');
+  if (infHero && canTriggerHeroSkill(state, 'infected').ok) {
+    const enemyNearHero = healthyUnits.some((e) => Math.abs(e.x - infHero.x) <= 220);
+    if (enemyNearHero) {
+      triggerHeroSkill(state, 'infected', rng);
+    }
+  }
+
   if (
     activeFrontline.length >= 4 &&
     (state.isNight || activeFrontline.some((u) => u.state === 'fighting')) &&
@@ -306,6 +326,24 @@ function runInfectedCommanderStep(state: WorldState, rng: SeededRng): void {
     if (idleWeaver) {
       idleWeaver.alerted = true;
       idleWeaver.stance = 'advance';
+    }
+  }
+
+  // Contest active Desert Supply Caravans with a small hunting pack so Caravans trigger real skirmishes!
+  if (state.caravan && state.time >= 45) {
+    const cx = state.caravan.x;
+    const alreadyContesting = infectedUnits.filter((u) => Math.abs(u.x - cx) < 260).length;
+    if (alreadyContesting < 3) {
+      let sent = 0;
+      for (const u of infectedUnits) {
+        if (sent >= 3) break;
+        if (u.x > 2350 && u.kind !== 'spore_weaver') {
+          u.alerted = true;
+          u.stance = 'advance';
+          u.orderX = cx;
+          sent += 1;
+        }
+      }
     }
   }
 }

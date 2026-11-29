@@ -25,15 +25,20 @@ import {
   canConstructTower,
   canTrainUnit,
   canTriggerAbility,
+  canTriggerHeroSkill,
   constructTower,
+  getActiveFactionHero,
   getFactionPop,
+  getHeroSkillSpec,
   razeTower,
   repairTower,
   setSelectedStance,
   trainUnit,
   triggerAbility,
+  triggerHeroSkill,
   upgradeTower,
 } from '../sim/commands';
+import { getVeteranTitle } from '../sim/combat';
 import { executeQuarantineSacrifice } from '../sim/contagion';
 
 export interface HudCallbacks {
@@ -55,15 +60,17 @@ export interface HudCallbacks {
  * Manages the entire Gothic RTS UI shell:
  * - Animated Title & Skirmish Setup Screen
  * - Compact Top Resource / Day-Night / Outbreak Phase / Tactical Pause Bar
- * - Bottom Command Dock (Unit Recruitment, Commander Abilities, Build Node Menu, Individual Pony Inspector + Quarantine Purge, Event Chronicle)
- * - Pause/Settings Modal, Field Manual (Grimorio de Cuarentena), and Victory/Defeat Report
+ * - Bottom Command Dock (Unit Recruitment, Commander Abilities + [R] Hero Skill, Build Node Menu, Individual Pony Inspector + Veterancy + Quarantine Purge, Event Chronicle)
+ * - Pause/Settings Modal, Field Manual (Grimorio de Cuarentena + Novedades v0.1), and Victory/Defeat Report
  */
 export class HudController {
   private setupMode: GameMode = 'healthy';
   private setupScenario: ScenarioId = 'first_outbreak';
   private setupDifficulty: DifficultyId = 'cuarentena';
-  private manualTab: 'healthy' | 'infected' | 'towers' | 'controls' = 'healthy';
-  private lastHudSignature = '';
+  private manualTab: 'healthy' | 'infected' | 'towers' | 'controls' | 'changelog' = 'healthy';
+  private lastDeckSignature = '';
+  private lastSideSignature = '';
+  private deckPointerDown = false;
   private lastToastEntryId = 0;
   private toastTimeout: number | null = null;
 
@@ -90,6 +97,19 @@ export class HudController {
   }
 
   private bindStaticButtons(): void {
+    // Prevent DOM innerHTML refresh from swallowing mouse/touch taps mid-press inside the Command Deck!
+    const deckEl = this.el('hud-command-deck');
+    deckEl.addEventListener('pointerdown', () => {
+      this.deckPointerDown = true;
+    });
+    const releaseDeckPointer = () => {
+      if (this.deckPointerDown) {
+        this.deckPointerDown = false;
+      }
+    };
+    window.addEventListener('pointerup', releaseDeckPointer);
+    window.addEventListener('pointercancel', releaseDeckPointer);
+
     // Title screen setup selectors
     document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -279,7 +299,8 @@ export class HudController {
   }
 
   public forceRefresh(): void {
-    this.lastHudSignature = '';
+    this.lastDeckSignature = '';
+    this.lastSideSignature = '';
     this.updateHud();
   }
 
@@ -354,7 +375,7 @@ export class HudController {
       this.showVictoryReport(state);
     }
 
-    // Build signature to avoid thrashing DOM buttons every frame
+    // Build separate signatures so Inspector/Chronicle updates NEVER thrash clickable Command Deck buttons!
     const selectedCount = state.units.filter((u) => u.selected && u.hp > 0).length;
     const inspectedUnit =
       state.inspected.kind === 'unit'
@@ -364,44 +385,68 @@ export class HudController {
       state.selectedNodeId !== null
         ? state.buildNodes.find((n) => n.id === state.selectedNodeId)
         : null;
+    const faction = state.playerFaction;
+    const activeHero = faction ? getActiveFactionHero(state, faction) : null;
 
-    const sig = [
+    // Exact affordability & lock bitmask so deck only rebuilds when a button state actually changes!
+    let deckMask = '';
+    if (faction) {
+      if (inspectedNode) {
+        if (inspectedNode.tower) {
+          deckMask = `t:${inspectedNode.tower.kind}:${inspectedNode.tower.level}:${Math.floor(inspectedNode.tower.hp / 25)}`;
+        } else {
+          const tOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
+          deckMask = tOrder.map((k) => (canConstructTower(state, faction, inspectedNode.id, k).ok ? '1' : '0')).join('');
+        }
+      } else {
+        const uOrder = faction === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
+        const abList: AbilityId[] =
+          faction === 'healthy'
+            ? ['evacuation_bell', 'incendiary_purge', 'solar_flare']
+            : ['hysteria_shriek', 'burrow_eruption', 'miasma_cloud'];
+        deckMask =
+          uOrder.map((k) => (canTrainUnit(state, faction, k).ok ? '1' : '0')).join('') +
+          ':' +
+          abList.map((a) => `${canTriggerAbility(state, faction, a).ok ? 1 : 0}${Math.ceil(state.abilityCooldowns[a])}`).join(',');
+      }
+    }
+
+    const deckSig = [
       state.mode,
       state.outbreakPhase,
-      Math.floor(state.healthyEco.primary / 5),
-      Math.floor(state.healthyEco.secondary / 5),
-      Math.floor(state.infectedEco.primary / 5),
-      Math.floor(state.infectedEco.secondary / 5),
-      hPop,
-      iPop,
       selectedCount,
       state.selectedNodeId ?? 'none',
-      inspectedNode?.tower?.kind ?? 'empty',
-      inspectedNode?.tower?.level ?? 0,
-      Math.floor((inspectedNode?.tower?.hp ?? 0) / 25),
-      state.inspected.kind ?? 'none',
-      state.inspected.id,
-      inspectedUnit?.state ?? '',
-      Math.floor((inspectedUnit?.viralLoad ?? 0) / 5),
-      Math.floor((inspectedUnit?.hp ?? 0) / 10),
-      Math.floor((inspectedUnit?.morale ?? 0) / 10),
+      deckMask,
       state.targetingAbility ?? 'none',
-      Math.ceil(state.abilityCooldowns.evacuation_bell),
-      Math.ceil(state.abilityCooldowns.incendiary_purge),
-      Math.ceil(state.abilityCooldowns.solar_flare),
-      Math.ceil(state.abilityCooldowns.hysteria_shriek),
-      Math.ceil(state.abilityCooldowns.burrow_eruption),
-      Math.ceil(state.abilityCooldowns.miasma_cloud),
-      state.chronicle[0]?.id ?? 0,
+      activeHero?.kind ?? 'nohero',
+      Math.ceil(activeHero?.heroSkillCooldown ?? 0),
       this.cb.isTouchOrderMode() ? 1 : 0,
     ].join('|');
 
-    if (sig === this.lastHudSignature) return;
-    this.lastHudSignature = sig;
+    if (deckSig !== this.lastDeckSignature && !this.deckPointerDown) {
+      this.lastDeckSignature = deckSig;
+      this.renderCommandDeck(state);
+    }
 
-    this.renderCommandDeck(state);
-    this.renderInspector(state);
-    this.renderChronicle(state);
+    const sideSig = [
+      state.inspected.kind ?? 'none',
+      state.inspected.id,
+      inspectedUnit?.state ?? '',
+      inspectedUnit?.veteranRank ?? 0,
+      inspectedUnit?.kills ?? 0,
+      Math.floor((inspectedUnit?.viralLoad ?? 0) / 5),
+      Math.floor((inspectedUnit?.hp ?? 0) / 10),
+      Math.floor((inspectedUnit?.morale ?? 0) / 10),
+      Math.floor((inspectedNode?.tower?.hp ?? 0) / 25),
+      state.amberSurgeVeinId ?? 0,
+      state.chronicle[0]?.id ?? 0,
+    ].join('|');
+
+    if (sideSig !== this.lastSideSignature) {
+      this.lastSideSignature = sideSig;
+      this.renderInspector(state);
+      this.renderChronicle(state);
+    }
   }
 
   private renderCommandDeck(state: WorldState): void {
@@ -426,7 +471,7 @@ export class HudController {
       }
     }
 
-    // Otherwise show asymmetric Unit Recruitment + Commander Abilities + Selected Squad Stances!
+    // Otherwise show asymmetric Unit Recruitment + Commander Abilities + [R] Hero Skill + Selected Squad Stances!
     const unitOrder = faction === 'healthy' ? HEALTHY_UNIT_ORDER : INFECTED_UNIT_ORDER;
     const abilities: AbilityId[] =
       faction === 'healthy'
@@ -471,6 +516,20 @@ export class HudController {
       })
       .join('');
 
+    // Active Apex Hero Signature Skill button ([R]) whenever your Hero is on the battlefield!
+    const activeHero = getActiveFactionHero(state, faction);
+    const heroSkillSpec = activeHero ? getHeroSkillSpec(activeHero.kind) : null;
+    const heroSkillCheck = activeHero ? canTriggerHeroSkill(state, faction) : { ok: false };
+    const heroSkillBtn =
+      activeHero && heroSkillSpec
+        ? `<button class="cmd-btn ability-btn hero-skill-btn ${heroSkillCheck.ok ? 'ready' : 'disabled'}"
+             id="btn-hero-skill" title="${heroSkillSpec.name} (${UNIT_SPECS[activeHero.kind].shortName}): ${heroSkillSpec.description}">
+             <span class="hk">[R]</span>
+             <span class="lbl">✦ ${heroSkillSpec.shortName}</span>
+             <span class="cost">${activeHero.heroSkillCooldown > 0 ? `${Math.ceil(activeHero.heroSkillCooldown)}s` : 'LISTO'}</span>
+           </button>`
+        : '';
+
     const selectedCount = state.units.filter((u) => u.faction === faction && u.selected && u.hp > 0).length;
     const orderActive = this.cb.isTouchOrderMode();
     const stanceRow =
@@ -491,7 +550,7 @@ export class HudController {
     deck.innerHTML = `
       ${stanceRow}
       <div class="cmd-grid">${unitButtons}</div>
-      <div class="ability-row">${abilityButtons}</div>
+      <div class="ability-row ${heroSkillBtn ? 'has-hero' : ''}">${abilityButtons}${heroSkillBtn}</div>
     `;
 
     deck.querySelector('#btn-select-army')?.addEventListener('click', () => {
@@ -503,6 +562,16 @@ export class HudController {
     });
     deck.querySelector('#btn-touch-order')?.addEventListener('click', () => {
       this.cb.onToggleTouchOrderMode();
+      this.forceRefresh();
+    });
+
+    deck.querySelector('#btn-hero-skill')?.addEventListener('click', () => {
+      const check = canTriggerHeroSkill(state, faction);
+      if (!check.ok) {
+        this.showToast(check.reason ?? 'Técnica en recarga', 'warn');
+        return;
+      }
+      triggerHeroSkill(state, faction, this.cb.getRng());
       this.forceRefresh();
     });
 
@@ -667,20 +736,24 @@ export class HudController {
         const canPurge =
           state.playerFaction === 'healthy' && u.faction === 'healthy' && u.viralLoad >= 25;
         const viralClass = u.viralLoad >= 65 ? 'viral-crit' : u.viralLoad >= 30 ? 'viral-warn' : '';
+        const vetStars = u.veteranRank > 0 ? `<span class="vet-badge">${'★'.repeat(u.veteranRank)} ${getVeteranTitle(u.veteranRank)}</span>` : '';
+        const vetBonus =
+          u.veteranRank > 0
+            ? ` · +${u.veteranRank * 10}% Daño, +${u.veteranRank} Arm`
+            : '';
         box.innerHTML = `
           <div class="ins-header ${u.faction}">
-            <strong>${u.name}</strong>
+            <strong>${u.name} ${vetStars}</strong>
             <span>${spec.stageLabel}</span>
           </div>
-          <div class="ins-state">IA: <em>${aiText}</em></div>
+          <div class="ins-state">IA: <em>${aiText}</em> · Bajas: <b>${u.kills}</b>${vetBonus}</div>
           <div class="ins-bars">
             <div class="bar-row"><span>VIDA</span><div class="bar"><i style="width:${Math.round((u.hp / u.maxHp) * 100)}%"></i></div><b>${Math.ceil(u.hp)}/${u.maxHp}</b></div>
             ${
               u.faction === 'healthy'
                 ? `<div class="bar-row"><span>MORAL</span><div class="bar morale"><i style="width:${Math.round(u.morale)}%"></i></div><b>${Math.round(u.morale)}%</b></div>
                    <div class="bar-row ${viralClass}"><span>VIRUS</span><div class="bar viral"><i style="width:${Math.round(u.viralLoad)}%"></i></div><b>${Math.round(u.viralLoad)}%</b></div>`
-                : `<div class="bar-row"><span>ALERTA</span><b>${u.alerted ? (u.frenzyTimer > 0 ? '¡FRENESÍ!' : 'DEPREDADOR') : 'INOFENSIVO (NIDO)'}</b></div>
-                   <div class="bar-row"><span>BAJAS</span><b>${u.kills}</b></div>`
+                : `<div class="bar-row"><span>ALERTA</span><b>${u.alerted ? (u.frenzyTimer > 0 ? '¡FRENESÍ!' : 'DEPREDADOR') : 'INOFENSIVO (NIDO)'}</b></div>`
             }
           </div>
           ${
@@ -758,10 +831,11 @@ export class HudController {
     if (ins.kind === 'vein') {
       const v = state.veins.find((x) => x.id === ins.id);
       if (v) {
+        const surged = state.amberSurgeTimer > 0 && state.amberSurgeVeinId === v.id;
         box.innerHTML = `
-          <div class="ins-header neutral"><strong>${v.corrupted ? 'Veta Corrupta (Esporas)' : 'Veta de Cristal Ámbar'}</strong><span>Desierto Neutral</span></div>
+          <div class="ins-header neutral"><strong>${v.corrupted ? 'Veta Corrupta (Esporas)' : 'Veta de Cristal Ámbar'}${surged ? ' ✦×2' : ''}</strong><span>Desierto Neutral</span></div>
           <div class="ins-state">${v.corrupted ? `Corrupción ${Math.round(v.corruptProgress)}% (Purificable)` : `Reserva: ${Math.ceil(v.amberRemaining)}/${v.amberMax}`}</div>
-          <div class="ins-desc">${v.corrupted ? 'Un Purificador, Faro Solar o Purga Incendiaria puede limpiarla de nuevo.' : 'Los Zapadores extraen Ámbar; los Tejedores pueden corromperla.'}</div>
+          <div class="ins-desc">${surged ? 'Afloramiento rico activo: extracción y producción de esporas duplicadas.' : v.corrupted ? 'Un Purificador, Faro Solar o Purga Incendiaria puede limpiarla de nuevo.' : 'Los Zapadores extraen Ámbar; los Tejedores pueden corromperla.'}</div>
         `;
         return;
       }
@@ -770,7 +844,7 @@ export class HudController {
     box.innerHTML = `
       <div class="ins-header neutral"><strong>INSPECTOR TÁCTICO</strong><span>3 Biomas Vivos</span></div>
       <div class="ins-desc">
-        Toca cualquier poni, civil, fauna, veta, nodo o torre para inspeccionar su IA individual, Moral y Carga Viral.
+        Toca cualquier poni, civil, fauna, veta, nodo o torre para inspeccionar su IA individual, Rango de Veteranía, Moral y Carga Viral.
       </div>
     `;
   }
@@ -808,7 +882,7 @@ export class HudController {
       <div><span>Sacrificios de Cuarentena</span><b>${s.quarantineExecutions}</b></div>
       <div><span>Cadáveres Incinerados</span><b>${s.corpsesIncinerated}</b></div>
       <div><span>Ámbar / Biomasa</span><b>${Math.round(s.amberHarvested)} / ${Math.round(s.biomassHarvested)}</b></div>
-      <div><span>Torres Levantadas</span><b>${s.towersBuilt}</b></div>
+      <div><span>Torres / Caravanas</span><b>${s.towersBuilt} / ${s.caravansCaptured}</b></div>
     `;
 
     modal.classList.remove('hidden');
@@ -844,11 +918,21 @@ export class HudController {
           </div>`;
         })
         .join('')}</div>`;
+    } else if (this.manualTab === 'changelog') {
+      body.innerHTML = `
+        <div class="controls-doc">
+          <div><strong>v0.1 · CENIZA Y HIERRO (Actualización de Profundidad Táctica):</strong></div>
+          <div><strong>★ Veteranía Individual (★ / ★★ / ★★★):</strong> Cada poni de combate —cuerpo a cuerpo o a distancia— gana rango al acumular bajas (<em>Veterano</em>, <em>Sobreviviente</em>, <em>Leyenda</em>), aumentando Vida Máxima (+10%/+20%/+30%), Daño (+10% por rango), Armadura (+1 por rango) y Resistencia Viral.</div>
+          <div><strong>✦ Técnicas Activas de Héroes Ápex [R]:</strong> Al invocar un Héroe Ápex aparece su botón dedicado <code>[R]</code>: <em>Carga del Alba</em> (embestida cauterizadora), <em>Edicto Solar</em> (purga masiva -55% virus y curación), <em>Lluvia de Quistes</em> (4 bombas corrosivas + 2 Erráticos) y <em>Bramido del Abismo</em> (onda ósea de asedio + devoración de cadáveres).</div>
+          <div><strong>★ Objetivos Dinámicos del Desierto:</strong> Periódicamente aparecen <em>Caravanas de Canterlot Perdidas</em> (captura por control de terreno para +95 Sum/+35 Ámbar o Biomasa/Esporas) y <em>Afloramientos de Ámbar Rico ×2</em> durante 26 s.</div>
+          <div><strong>🏰 Torres Nivel II Rediseñadas y Lectura Visual:</strong> Las 10 estructuras evolucionan visualmente en Nivel II (almenas de hierro, dobles braseros, mandíbulas óseas, capuchas fúngicas gemelas), muestran grietas reales al caer por debajo del 50% de vida y los nodos edificables pulsan discretamente cuando puedes construir.</div>
+          <div><strong>🩸 Atmósfera y Audio Gótico:</strong> Goteo de sangre en ponis malheridos, esporas ascendentes en contagio crítico, partículas ambientales propias por bioma y nuevos sonidos procedurales para ascensos, técnicas de Héroe y capturas.</div>
+        </div>`;
     } else {
       body.innerHTML = `
         <div class="controls-doc">
-          <div><strong>Controles Móvil (Táctil):</strong> Arrastra con un dedo el mapa o el minimapa para explorar los 3 biomas · Toque corto selecciona/inspecciona ponis y Nodos de torre · Usa <code>Selec. Ejército</code> + <code>Orden Táctil</code> o mantén pulsado ~0.4 s en el terreno para ordenar Mover/Atacar/Feromona · Toca las alertas rojas de los bordes o <code>☣ CRÍTICO</code> para saltar directo a la emergencia.</div>
-          <div><strong>Controles PC:</strong> <code>WASD</code> / <code>← →</code> / botón central · <code>F1/F2/F3</code> Biomas · <code>Z</code> o Rueda Zoom <code>1×/2×</code> · <code>Espacio</code> Pausa Táctica · <code>1–8</code> Tropas (o <code>1–5</code> Torres) · <code>Q/W/E</code> Habilidades · <code>X</code> Sacrificio de Cuarentena.</div>
+          <div><strong>Controles Móvil (Táctil):</strong> Arrastra con un dedo el mapa o el minimapa para explorar los 3 biomas · Toque corto selecciona/inspecciona ponis y Nodos de torre · Usa <code>Selec. Ejército</code> + <code>Orden Táctil</code> o mantén pulsado ~0.4 s en el terreno para ordenar Mover/Atacar/Feromona · Toca las alertas de los bordes, el botón <code>✦ [R]</code> de tu Héroe o <code>☣ CRÍTICO</code> para actuar al instante.</div>
+          <div><strong>Controles PC:</strong> <code>WASD</code> / <code>← →</code> / botón central · <code>F1/F2/F3</code> Biomas · <code>Z</code> o Rueda Zoom <code>1×/2×</code> · <code>Espacio</code> Pausa Táctica · <code>1–8</code> Tropas (o <code>1–5</code> Torres) · <code>Q/W/E</code> Habilidades · <code>R</code> Técnica de Héroe Ápex · <code>X</code> Sacrificio de Cuarentena.</div>
           <div><strong>Sinergias Tácticas Clave:</strong> <strong>Guardias</strong> en <code>Mantener</code> o junto a Barricadas ganan Muro de Escudos (+5 Armadura y -40% daño explosivo) · <strong>Ballesteros</strong> ralentizan (-28%) · <strong>Purificadores y Faros Incendiarios</strong> <em>cauterizan</em> Hinchados impidiendo que exploten y purifican vetas corruptas · De noche, la <strong>Luz</strong> anula el bono nocturno de los Infectados.</div>
           <div><strong>Contrajuego:</strong> La <strong>Eclosión Subterránea</strong> se telegrafía 2.8 s con temblor y grieta: lanzar <strong>Purga Incendiaria</strong> sobre el túnel naciente calcina casi toda la camada.</div>
         </div>`;

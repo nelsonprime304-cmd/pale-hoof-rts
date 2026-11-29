@@ -20,6 +20,7 @@ import {
 } from '../core/state';
 import type {
   AbilityId,
+  CombatUnit,
   PlayableFaction,
   TowerKind,
   UnitKind,
@@ -30,7 +31,12 @@ import {
   addMyceliumAt,
   alertNearbyInfected,
   applyMoraleDeltaNear,
+  damageTower,
+  damageUnit,
+  spawnCombatVfx,
   spawnFloatingText,
+  spawnGoreBurst,
+  spawnParticle,
   spawnProjectile,
 } from './combat';
 
@@ -507,5 +513,287 @@ export function triggerAbility(
   }
 
   void rng;
+  return true;
+}
+
+export interface HeroSkillSpec {
+  name: string;
+  shortName: string;
+  description: string;
+  cooldown: number;
+}
+
+export function getHeroSkillSpec(kind: UnitKind): HeroSkillSpec | null {
+  switch (kind) {
+    case 'hero_dawn':
+      return {
+        name: 'Carga del Alba',
+        shortName: 'CARGA ALBA',
+        description: 'Embiste al enemigo cercano con onda cauterizadora (62 daño, 95px) y +24 moral.',
+        cooldown: 28,
+      };
+    case 'hero_crown':
+      return {
+        name: 'Edicto Solar',
+        shortName: 'EDICTO SOLAR',
+        description: 'Pilar sagrado (155px): purga -55% carga viral, sana +50 HP y quema micelio.',
+        cooldown: 28,
+      };
+    case 'apex_moth':
+      return {
+        name: 'Lluvia de Quistes',
+        shortName: 'QUISTES',
+        description: 'Lanza 4 bombas de esporas corrosivas e invoca 2 Erráticos en frenesí.',
+        cooldown: 25,
+      };
+    case 'apex_chimera':
+      return {
+        name: 'Bramido del Abismo',
+        shortName: 'BRAMIDO',
+        description: 'Onda ósea (125px, 92 daño / 165 a torres) y devora cadáveres para sanar.',
+        cooldown: 25,
+      };
+    default:
+      return null;
+  }
+}
+
+export function getActiveFactionHero(
+  state: WorldState,
+  faction: PlayableFaction,
+): CombatUnit | null {
+  // Prefer selected hero if player has one selected; otherwise any living Apex hero of that faction
+  const selectedHero = state.units.find(
+    (u) => u.faction === faction && u.hp > 0 && u.selected && UNIT_SPECS[u.kind].isHero,
+  );
+  if (selectedHero) return selectedHero;
+  return (
+    state.units.find(
+      (u) => u.faction === faction && u.hp > 0 && UNIT_SPECS[u.kind].isHero,
+    ) ?? null
+  );
+}
+
+export function canTriggerHeroSkill(
+  state: WorldState,
+  faction: PlayableFaction,
+): { ok: boolean; hero?: CombatUnit; spec?: HeroSkillSpec; reason?: string } {
+  const hero = getActiveFactionHero(state, faction);
+  if (!hero) return { ok: false, reason: 'Sin Héroe Ápex en el campo' };
+  const spec = getHeroSkillSpec(hero.kind);
+  if (!spec) return { ok: false, reason: 'Sin técnica activa' };
+  if (hero.heroSkillCooldown > 0) {
+    return {
+      ok: false,
+      hero,
+      spec,
+      reason: `Recarga ${Math.ceil(hero.heroSkillCooldown)}s`,
+    };
+  }
+  return { ok: true, hero, spec };
+}
+
+export function triggerHeroSkill(
+  state: WorldState,
+  faction: PlayableFaction,
+  rng: SeededRng,
+): boolean {
+  const check = canTriggerHeroSkill(state, faction);
+  if (!check.ok || !check.hero || !check.spec) return false;
+
+  const hero = check.hero;
+  const spec = check.spec;
+  hero.heroSkillCooldown = spec.cooldown;
+  hero.alerted = true;
+
+  emitSound(state, 'hero_skill', hero.x, 1.0);
+  spawnFloatingText(
+    state,
+    hero.x,
+    hero.altitude + 34,
+    `✦ ${spec.name.toUpperCase()}`,
+    faction === 'healthy' ? PAL.tallowPale : PAL.bloodBright,
+    1.5,
+  );
+
+  if (hero.kind === 'hero_dawn') {
+    // Surge toward nearest enemy within 260px, unleash cauterizing shockwave & inspire allies
+    let closestEnemy: CombatUnit | null = null;
+    let bestD = 260;
+    for (const e of state.units) {
+      if (e.faction === 'infected' && e.hp > 0) {
+        const d = Math.abs(e.x - hero.x);
+        if (d < bestD) {
+          bestD = d;
+          closestEnemy = e;
+        }
+      }
+    }
+    if (closestEnemy) {
+      const dir: 1 | -1 = closestEnemy.x >= hero.x ? 1 : -1;
+      hero.facing = dir;
+      hero.x = Math.max(130, Math.min(WORLD_WIDTH - 130, closestEnemy.x - dir * 20));
+    }
+    spawnCombatVfx(state, {
+      kind: 'howl_ring',
+      x: hero.x,
+      y: 18,
+      z: hero.z,
+      facing: hero.facing,
+      life: 0.48,
+      maxLife: 0.48,
+      color: PAL.tallowPale,
+      radius: 95,
+    });
+    addMyceliumAt(state, hero.x, -0.32, 95);
+    applyMoraleDeltaNear(state, hero.x, 220, 'healthy', 24);
+    for (const e of state.units) {
+      if (e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - hero.x) <= 95 && e.altitude < 36) {
+        damageUnit(state, e, 62, 18, 0, 'healthy', rng, hero, { cauterize: true, isSplash: true });
+      }
+    }
+    for (const c of state.corpses) {
+      if (!c.incinerated && Math.abs(c.x - hero.x) <= 95) {
+        c.incinerated = true;
+        c.burnedTimer = 2.2;
+        state.stats.corpsesIncinerated += 1;
+      }
+    }
+    pushChronicle(state, `⚔ ${UNIT_SPECS[hero.kind].name} ejecuta ¡Carga del Alba!`, 'info');
+  } else if (hero.kind === 'hero_crown') {
+    // Golden Sanctuary Pillar: purge -55% viral, heal +50 HP, cauterize nearby Infected, cleanse mycelium
+    spawnCombatVfx(state, {
+      kind: 'howl_ring',
+      x: hero.x,
+      y: 22,
+      z: hero.z,
+      facing: hero.facing,
+      life: 0.56,
+      maxLife: 0.56,
+      color: PAL.amberGlint,
+      radius: 155,
+    });
+    addMyceliumAt(state, hero.x, -0.45, 155);
+    for (const ally of state.units) {
+      if (ally.faction === 'healthy' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 155) {
+        ally.hp = Math.min(ally.maxHp, ally.hp + 50);
+        if (ally.state !== 'mutating') {
+          ally.viralLoad = Math.max(0, ally.viralLoad - 55);
+        }
+        ally.morale = Math.min(100, ally.morale + 20);
+      }
+    }
+    for (const e of state.units) {
+      if (e.faction === 'infected' && e.hp > 0 && Math.abs(e.x - hero.x) <= 140) {
+        damageUnit(state, e, 52, 16, 0, 'healthy', rng, hero, { cauterize: true, isSplash: true });
+      }
+    }
+    for (let i = 0; i < 18; i++) {
+      spawnParticle(state, {
+        x: hero.x + rng.range(-120, 120),
+        y: rng.range(6, 28),
+        z: rng.range(0.2, 0.8),
+        vx: rng.range(-14, 14),
+        vy: rng.range(30, 75),
+        size: 2.5,
+        color: rng.pick([PAL.tallowPale, PAL.amberGlint, PAL.parchment]),
+        life: 0.7,
+        maxLife: 0.7,
+        gravity: -18,
+        kind: 'heal',
+      });
+    }
+    pushChronicle(state, `☀ ${UNIT_SPECS[hero.kind].name} pronuncia el ¡Edicto Solar!`, 'info');
+  } else if (hero.kind === 'apex_moth') {
+    // Rain 4 corrosive spore bombs + hatch 2 frenzied Erráticos
+    let centerTargetX = hero.x - 110;
+    let bestD = 320;
+    for (const e of state.units) {
+      if (e.faction === 'healthy' && e.hp > 0) {
+        const d = Math.abs(e.x - hero.x);
+        if (d < bestD) {
+          bestD = d;
+          centerTargetX = e.x;
+        }
+      }
+    }
+    for (let k = -1.5; k <= 1.5; k += 1) {
+      const tx = Math.max(150, Math.min(WORLD_WIDTH - 150, centerTargetX + k * 42));
+      const dx = tx - hero.x;
+      const dy = 6 - (hero.altitude + 10);
+      const tFlight = 0.75 + Math.abs(k) * 0.08;
+      spawnProjectile(state, {
+        faction: 'infected',
+        kind: 'spore_pod',
+        x: hero.x,
+        y: hero.altitude + 10,
+        z: hero.z,
+        vx: dx / tFlight,
+        vy: (dy + 0.5 * 145 * tFlight * tFlight) / tFlight,
+        gravity: 145,
+        targetX: tx,
+        targetY: 4,
+        targetId: null,
+        damage: 46,
+        armorPen: 12,
+        viralInflict: 20,
+        splashRadius: 48,
+        canHitAir: false,
+        life: 1.6,
+        maxLife: 1.6,
+        color: PAL.bileLight,
+        attackerId: hero.id,
+      });
+    }
+    const infPop = getFactionPop(state, 'infected');
+    const canAdd = Math.min(2, Math.max(0, state.infectedEco.populationCap + 2 - infPop));
+    for (let s = 0; s < canAdd; s++) {
+      const spawnX = Math.max(150, Math.min(WORLD_WIDTH - 150, hero.x + rng.range(-36, 36)));
+      const brood = spawnUnit(state, 'erratic', spawnX, rng, {
+        alerted: true,
+        stance: 'advance',
+      });
+      brood.hp = Math.round(brood.maxHp * 0.65);
+      brood.frenzyTimer = 5.5;
+    }
+    pushChronicle(state, `☣ ${UNIT_SPECS[hero.kind].name} desata ¡Lluvia de Quistes!`, 'horror');
+  } else if (hero.kind === 'apex_chimera') {
+    // Bone-spike abyssal roar: heavy AoE + siege damage + devour corpses for +115 HP
+    spawnCombatVfx(state, {
+      kind: 'howl_ring',
+      x: hero.x,
+      y: 22,
+      z: hero.z,
+      facing: hero.facing,
+      life: 0.52,
+      maxLife: 0.52,
+      color: PAL.bloodBright,
+      radius: 125,
+    });
+    spawnGoreBurst(state, hero.x, 16, hero.z, 22, rng, true);
+    addMyceliumAt(state, hero.x, 0.32, 125);
+    applyMoraleDeltaNear(state, hero.x, 220, 'healthy', -20);
+    for (const e of state.units) {
+      if (e.faction === 'healthy' && e.hp > 0 && Math.abs(e.x - hero.x) <= 125 && e.altitude < 36) {
+        damageUnit(state, e, 92, 18, 18, 'infected', rng, hero, { isSplash: true });
+      }
+    }
+    for (const node of state.buildNodes) {
+      if (node.tower && node.tower.faction === 'healthy' && Math.abs(node.x - hero.x) <= 135) {
+        damageTower(state, node.tower, 165, 20, rng);
+      }
+    }
+    let healTotal = 55;
+    for (const c of state.corpses) {
+      if (!c.incinerated && c.biomassRemaining > 0 && Math.abs(c.x - hero.x) <= 140) {
+        c.biomassRemaining = 0;
+        healTotal += 30;
+      }
+    }
+    hero.hp = Math.min(hero.maxHp, hero.hp + Math.min(125, healTotal));
+    hero.frenzyTimer = Math.max(hero.frenzyTimer, 5.5);
+    pushChronicle(state, `☠ ${UNIT_SPECS[hero.kind].name} ruge ¡Bramido del Abismo!`, 'horror');
+  }
+
   return true;
 }
