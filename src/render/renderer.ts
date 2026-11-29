@@ -9,7 +9,7 @@ import {
   VIEW_W,
   zToScreenY,
 } from '../core/constants';
-import { getElevationOffsetY } from '../core/diplomacy';
+import { getElevationOffsetY, getEntityGroundY } from '../core/diplomacy';
 import { PAL } from '../core/palette';
 import type { CameraState, CombatUnit, CombatVfx, WorldState } from '../core/types';
 import { renderGroundAndStructures, renderSkyAndParallax } from './backgroundRenderer';
@@ -95,6 +95,7 @@ export class GameRenderer {
       if (civ.x < camX - 36 || civ.x > camX + effectiveViewW + 36) continue;
       const sx = Math.round(civ.x - camX);
       const cy = BG_LIFE_Y + Math.round(civ.z * 14);
+      pEllipse(ctx, sx, cy + 1, 7, 2, 'rgba(11, 8, 9, 0.45)');
       this.sprites.drawCivilian(ctx, civ, sx, cy);
       if (civ.speechGlyph) {
         drawSpeechBadge(
@@ -112,8 +113,8 @@ export class GameRenderer {
       .filter((c) => !c.isBackground && c.x >= camX - 42 && c.x <= camX + effectiveViewW + 42)
       .sort((a, b) => a.z - b.z);
     for (const c of roadCorpses) {
-      const elevY = getElevationOffsetY(c.elevation, c.x);
-      this.sprites.drawCorpse(ctx, c, Math.round(c.x - camX), zToScreenY(c.z) - elevY, state.time);
+      const cy = getEntityGroundY(c.z, c.elevation, c.x);
+      this.sprites.drawCorpse(ctx, c, Math.round(c.x - camX), cy, state.time);
     }
 
     // 5. Active Ground Zone Effects
@@ -129,34 +130,52 @@ export class GameRenderer {
       px(ctx, sx - 2, ROAD_TOP_Y - 27, PAL.sporePale, 4, 2);
     }
 
-    // 7. Depth-Sorted Combat Units & Neutral Desert Fauna (2.5D Elevation-aware!)
+    // 7. Depth-Sorted Combat Units & Neutral Desert Fauna (2.5D Elevation-aware + Ground Shadows!)
     type DrawItem = { sortY: number; draw: () => void };
     const drawList: DrawItem[] = [];
 
     for (const f of state.fauna) {
       if (f.hp <= 0 || f.x < camX - 36 || f.x > camX + effectiveViewW + 36) continue;
       const gy = zToScreenY(f.z);
+      const sx = Math.round(f.x - camX);
       drawList.push({
-        sortY: gy + (f.altitude > 10 ? 200 : 0),
-        draw: () => this.sprites.drawFauna(ctx, f, Math.round(f.x - camX), gy),
+        sortY: gy + (f.altitude > 10 ? 220 : 0),
+        draw: () => {
+          const shW = f.kind === 'carrion_vulture' ? 5 : f.kind === 'amber_scorpion' ? 7 : 5;
+          pEllipse(ctx, sx, gy + 1, shW, 2, f.altitude > 10 ? 'rgba(11, 8, 9, 0.25)' : 'rgba(11, 8, 9, 0.45)');
+          this.sprites.drawFauna(ctx, f, sx, gy);
+        },
       });
     }
 
     for (const u of state.units) {
       if (u.hp <= 0 || u.x < camX - 52 || u.x > camX + effectiveViewW + 52) continue;
-      const elevY = getElevationOffsetY(u.elevation, u.x);
-      const gy = zToScreenY(u.z) - elevY;
+      const gy = getEntityGroundY(u.z, u.elevation, u.x);
       drawList.push({
         sortY: (u.elevation === 'mountain' ? gy - 120 : gy) + (u.altitude > 10 ? 340 : 0),
         draw: () => {
           const sx = Math.round(u.x - camX);
+          const spec = UNIT_SPECS[u.kind];
+          const shadowW =
+            u.kind === 'apex_chimera' || u.kind === 'marble_sentinel'
+              ? 14
+              : spec.isHero
+                ? 11
+                : 9;
+          pEllipse(
+            ctx,
+            sx,
+            gy + 1,
+            u.altitude > 10 ? Math.max(5, shadowW - 3) : shadowW,
+            u.altitude > 10 ? 2 : 3,
+            u.altitude > 10 ? 'rgba(11, 8, 9, 0.28)' : 'rgba(11, 8, 9, 0.5)',
+          );
           if (u.selected || (state.inspected.kind === 'unit' && state.inspected.id === u.id)) {
             drawSelectionRing(ctx, sx, gy, u);
           }
           this.sprites.drawCombatUnit(ctx, u, sx, gy);
           drawUnitStatusBars(ctx, u, sx, gy - u.altitude);
           if (u.speechGlyph) {
-            const spec = UNIT_SPECS[u.kind];
             const barOffset =
               u.kind === 'apex_chimera' || u.kind === 'marble_sentinel'
                 ? 62
@@ -280,16 +299,16 @@ export class GameRenderer {
     const biomeX = camX + effectiveViewW * 0.5;
     let biomeTitle: string;
     if (state.canterlotBase && biomeX >= MOUNTAIN_LEFT_X - 80 && biomeX <= MOUNTAIN_RIGHT_X + 80) {
-      biomeTitle = 'BIOMA IV · PEÑÓN DE CANTERLOT (LA AGUJA SELLADA)';
+      biomeTitle = 'BIOMA IV · PEÑÓN DE CANTERLOT';
     } else if (biomeX < state.biomeRefugioEnd) {
-      biomeTitle = 'BIOMA I · EL REFUGIO (CUARENTENA)';
+      biomeTitle = 'BIOMA I · EL REFUGIO';
     } else if (biomeX < state.biomeDesiertoEnd) {
-      biomeTitle = 'BIOMA II · DESIERTO NEUTRAL (ÁMBAR Y FAUNA)';
+      biomeTitle = 'BIOMA II · DESIERTO NEUTRAL';
     } else {
-      biomeTitle = 'BIOMA III · ZONA INFECTADA (EL NIDO)';
+      biomeTitle = 'BIOMA III · EL NIDO';
     }
     const fontPx = Math.max(10, Math.round(8 * scale));
-    const titleY = Math.max(fontPx + 4, 15 * scale);
+    const titleY = Math.max(fontPx + 4, 14 * scale);
     tctx.font = `bold ${fontPx}px monospace`;
     tctx.textAlign = 'left';
     tctx.fillStyle = PAL.ink;
@@ -301,18 +320,18 @@ export class GameRenderer {
     tctx.fillText(biomeTitle, 10 * scale, titleY);
 
     if (state.tacticalPause && !state.paused && !state.winner) {
-      const bw = 216 * scale;
+      const bw = 208 * scale;
       const bh = 18 * scale;
-      const bx = cw / 2 - bw / 2;
-      const by = 10 * scale;
-      tctx.fillStyle = 'rgba(11, 8, 9, 0.8)';
+      const bx = cw - bw - 12 * scale;
+      const by = 8 * scale;
+      tctx.fillStyle = 'rgba(11, 8, 9, 0.84)';
       tctx.fillRect(bx, by, bw, bh);
       tctx.strokeStyle = PAL.tallowMid;
       tctx.lineWidth = Math.max(1, scale * 0.7);
       tctx.strokeRect(bx, by, bw, bh);
       tctx.fillStyle = PAL.tallowPale;
       tctx.textAlign = 'center';
-      tctx.fillText('PAUSA TÁCTICA · [ESPACIO] REANUDAR', cw / 2, by + 12 * scale);
+      tctx.fillText('PAUSA TÁCTICA · [ESPACIO]', bx + bw * 0.5, by + 12 * scale);
     }
 
     this.edgeAlertHitboxes = [];
@@ -654,14 +673,14 @@ function drawNightGlowingEyes(
   for (const u of state.units) {
     if (u.hp <= 0) continue;
     if (u.x < camX - 20 || u.x > camX + viewW + 20) continue;
-    const elevY = getElevationOffsetY(u.elevation, u.x);
+    const gy = getEntityGroundY(u.z, u.elevation, u.x);
     if (u.faction === 'infected' && u.alerted) {
       const sx = Math.round(u.x - camX) + u.facing * (u.kind === 'apex_chimera' ? 16 : 9);
-      const sy = Math.round(zToScreenY(u.z) - u.altitude - elevY - (u.kind === 'apex_chimera' ? 38 : 19));
+      const sy = Math.round(gy - u.altitude - (u.kind === 'apex_chimera' ? 38 : 19));
       px(ctx, sx, sy, PAL.bloodBright, 2, 1);
     } else if (u.faction === 'canterlot') {
       const sx = Math.round(u.x - camX) + u.facing * (u.kind === 'marble_sentinel' ? 13 : 9);
-      const sy = Math.round(zToScreenY(u.z) - u.altitude - elevY - (u.kind === 'marble_sentinel' ? 31 : 21));
+      const sy = Math.round(gy - u.altitude - (u.kind === 'marble_sentinel' ? 31 : 21));
       px(ctx, sx, sy, PAL.goldPale, 2, 1);
     }
   }

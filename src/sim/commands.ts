@@ -9,7 +9,7 @@ import {
 } from '../core/constants';
 import {
   areFactionsHostile,
-  getElevationOffsetY,
+  getEntityGroundY,
   getFactionEconomy,
   setCanterlotPlayerStance,
 } from '../core/diplomacy';
@@ -384,8 +384,7 @@ export function selectUnitsInRect(
   for (const u of state.units) {
     if (!additive) u.selected = false;
     if (u.faction !== faction || u.hp <= 0) continue;
-    const elevY = getElevationOffsetY(u.elevation, u.x);
-    const uy = 232 + u.z * 46 - u.altitude - elevY - 10;
+    const uy = getEntityGroundY(u.z, u.elevation, u.x) - u.altitude - 10;
     if (u.x >= minX && u.x <= maxX && uy >= minY - 16 && uy <= maxY + 16) {
       u.selected = true;
       count += 1;

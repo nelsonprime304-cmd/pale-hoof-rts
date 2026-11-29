@@ -607,8 +607,10 @@ export function updateFauna(state: WorldState, dt: number, rng: SeededRng): void
           }
         } else {
           f.state = 'circling';
-          const desiredAlt = 74 + Math.sin(f.animTime * 0.85 + f.id * 1.7) * 14;
-          f.altitude += (desiredAlt - f.altitude) * Math.min(1, dt * 1.8);
+          const overMountain = Boolean(state.canterlotBase) && f.x >= 1730 && f.x <= 2640;
+          const desiredAlt =
+            (overMountain ? 126 : 78) + Math.sin(f.animTime * 0.85 + f.id * 1.7) * 11;
+          f.altitude += (desiredAlt - f.altitude) * Math.min(1, dt * 2.4);
           const dx = f.targetX - f.x;
           if (Math.abs(dx) < 26 || f.stateTimer <= 0) {
             const nextDir: 1 | -1 = f.x > desertMid ? -1 : 1;

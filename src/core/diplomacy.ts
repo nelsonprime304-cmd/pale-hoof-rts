@@ -2,6 +2,8 @@ import {
   MOUNTAIN_ELEVATION_PX,
   RAMP_FOOT_X,
   RAMP_TOP_X,
+  ROAD_BOT_Y,
+  ROAD_TOP_Y,
 } from './constants';
 import type {
   BiomeId,
@@ -62,6 +64,26 @@ export function getElevationOffsetY(elevation: ElevationLayer | undefined, x: nu
   if (x >= RAMP_TOP_X) return MOUNTAIN_ELEVATION_PX;
   const t = (x - RAMP_FOOT_X) / Math.max(1, RAMP_TOP_X - RAMP_FOOT_X);
   return Math.round(t * MOUNTAIN_ELEVATION_PX);
+}
+
+/**
+ * Exact visual ground Y coordinate for units, corpses, and road decals on both Valley road
+ * and the elevated 2.5D Peñón de Canterlot marble terrace / single stone ramp.
+ * Guarantees hooves ALWAYS stay planted cleanly on the marble deck (170..190) — never floating!
+ */
+export function getEntityGroundY(
+  z: number,
+  elevation: ElevationLayer | undefined,
+  x: number,
+): number {
+  const clampedZ = Math.max(0, Math.min(1, z));
+  if (elevation !== 'mountain') {
+    return Math.round(ROAD_TOP_Y + clampedZ * (ROAD_BOT_Y - ROAD_TOP_Y));
+  }
+  const t = Math.max(0, Math.min(1, (x - RAMP_FOOT_X) / Math.max(1, RAMP_TOP_X - RAMP_FOOT_X)));
+  const baseTop = ROAD_TOP_Y + 4 - t * MOUNTAIN_ELEVATION_PX;
+  const bandDepth = 22 - t * 2; // 22px across ramp mouth -> 20px solidly inside marble terrace (170..190)
+  return Math.round(baseTop + clampedZ * bandDepth);
 }
 
 /**

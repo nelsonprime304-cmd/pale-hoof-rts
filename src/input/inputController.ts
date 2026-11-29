@@ -16,7 +16,7 @@ import {
   VIEW_W,
   zToScreenY,
 } from '../core/constants';
-import { areFactionsHostile, getElevationOffsetY } from '../core/diplomacy';
+import { areFactionsHostile, getElevationOffsetY, getEntityGroundY } from '../core/diplomacy';
 import type { SeededRng } from '../core/rng';
 import type {
   AbilityId,
@@ -730,8 +730,7 @@ export class InputController {
       if (!areFactionsHostile(state, actorFaction, u.faction)) continue;
       const spec = UNIT_SPECS[u.kind];
       const centerOffY = u.kind === 'apex_chimera' ? 26 : spec.isHero ? 18 : 13;
-      const elevY = getElevationOffsetY(u.elevation, u.x);
-      const uy = zToScreenY(u.z) - u.altitude - elevY - centerOffY;
+      const uy = getEntityGroundY(u.z, u.elevation, u.x) - u.altitude - centerOffY;
       const hitRadius = spec.radius + (u.kind === 'apex_chimera' ? 16 : 12);
       const d = Math.hypot(u.x - worldX, uy - iy);
       if (d <= hitRadius && d < bestDist) {
@@ -755,8 +754,7 @@ export class InputController {
       if (factionFilter && u.faction !== factionFilter) continue;
       const spec = UNIT_SPECS[u.kind];
       const centerOffY = u.kind === 'apex_chimera' ? 26 : spec.isHero ? 18 : 13;
-      const elevY = getElevationOffsetY(u.elevation, u.x);
-      const uy = zToScreenY(u.z) - u.altitude - elevY - centerOffY;
+      const uy = getEntityGroundY(u.z, u.elevation, u.x) - u.altitude - centerOffY;
       const hitRadius = spec.radius + (u.kind === 'apex_chimera' ? 16 : 12);
       const d = Math.hypot(u.x - worldX, uy - iy);
       if (d <= hitRadius && d < bestDist) {

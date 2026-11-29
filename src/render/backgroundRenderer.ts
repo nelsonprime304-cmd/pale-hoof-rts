@@ -16,7 +16,7 @@ import {
   VIEW_H,
   zToScreenY,
 } from '../core/constants';
-import { getElevationOffsetY } from '../core/diplomacy';
+import { getElevationOffsetY, getEntityGroundY } from '../core/diplomacy';
 import { PAL, lerpHex } from '../core/palette';
 import type {
   BackgroundProp,
@@ -40,31 +40,36 @@ export function renderSkyAndParallax(
   viewW: number,
 ): void {
   const centerWorldX = camX + viewW * 0.5;
-  const desertBlend = Math.max(0, Math.min(1, (centerWorldX - (state.biomeRefugioEnd - 220)) / 420));
-  const nestBlend = Math.max(0, Math.min(1, (centerWorldX - (state.biomeDesiertoEnd - 220)) / 420));
+  const desertBlend = Math.max(0, Math.min(1, (centerWorldX - (state.biomeRefugioEnd - 260)) / 520));
+  const nestBlend = Math.max(0, Math.min(1, (centerWorldX - (state.biomeDesiertoEnd - 260)) / 520));
   const dark = state.darkness;
 
   let topDay = lerpHex('#333840', '#543c2c', desertBlend);
   topDay = lerpHex(topDay, '#2e1d22', nestBlend);
-  let midDay = lerpHex('#565558', '#8a6242', desertBlend);
-  midDay = lerpHex(midDay, '#4f2b30', nestBlend);
-  let horDay = lerpHex('#84786e', '#b88b5d', desertBlend);
+  let upperMidDay = lerpHex('#44464c', '#705038', desertBlend);
+  upperMidDay = lerpHex(upperMidDay, '#3e2329', nestBlend);
+  let midDay = lerpHex('#5c595b', '#8d6646', desertBlend);
+  midDay = lerpHex(midDay, '#522c31', nestBlend);
+  let horDay = lerpHex('#84786e', '#b6895c', desertBlend);
   horDay = lerpHex(horDay, '#6e3a38', nestBlend);
 
-  const topCol = lerpHex(topDay, '#0d090c', dark);
-  const midCol = lerpHex(midDay, '#1d1115', dark);
+  const topCol = lerpHex(topDay, '#0c080b', dark);
+  const upperMidCol = lerpHex(upperMidDay, '#150c10', dark);
+  const midCol = lerpHex(midDay, '#211216', dark);
   const horCol = lerpHex(horDay, '#3a171c', dark);
 
-  const band1 = 56;
-  const band2 = 122;
+  // Smooth multi-stop gothic sky with true 4x4 Bayer ordered halftone dithering (ZERO zipper seams!)
   ctx.fillStyle = topCol;
-  ctx.fillRect(0, 0, viewW, band1);
-  drawDitherStrip(ctx, 0, band1 - 12, viewW, 24, topCol, midCol);
+  ctx.fillRect(0, 0, viewW, 38);
+  drawDitherStrip(ctx, 0, 34, viewW, 24, topCol, upperMidCol);
+  ctx.fillStyle = upperMidCol;
+  ctx.fillRect(0, 58, viewW, 24);
+  drawDitherStrip(ctx, 0, 78, viewW, 28, upperMidCol, midCol);
   ctx.fillStyle = midCol;
-  ctx.fillRect(0, band1 + 12, viewW, band2 - (band1 + 12));
-  drawDitherStrip(ctx, 0, band2 - 14, viewW, 28, midCol, horCol);
+  ctx.fillRect(0, 106, viewW, 24);
+  drawDitherStrip(ctx, 0, 126, viewW, 32, midCol, horCol);
   ctx.fillStyle = horCol;
-  ctx.fillRect(0, band2 + 14, viewW, SKY_HORIZON_Y - (band2 + 14) + 12);
+  ctx.fillRect(0, 158, viewW, SKY_HORIZON_Y - 158 + 14);
 
   if (dark > 0.25) {
     ctx.fillStyle = dark > 0.65 ? PAL.bone : PAL.ashLight;
@@ -96,6 +101,7 @@ export function renderSkyAndParallax(
     '#2b191d',
     Math.max(dark * 0.85, nestBlend * 0.7),
   );
+  const cloudShadow = lerpHex(cloudCol, PAL.abyss, 0.35);
   for (let i = 0; i < 12; i++) {
     const cx = Math.floor(
       (((i * 118 + state.time * 4 - camX * 0.12) % (viewW + 140)) + viewW + 140) % (viewW + 140) - 70,
@@ -104,7 +110,7 @@ export function renderSkyAndParallax(
     const cw = 32 + (i % 4) * 18;
     px(ctx, cx, cy, cloudCol, cw, 4);
     px(ctx, cx + 6, cy - 3, cloudCol, cw - 12, 3);
-    px(ctx, cx + 10, cy + 4, cloudCol, cw - 20, 2);
+    px(ctx, cx + 8, cy + 4, cloudShadow, cw - 16, 2);
   }
 
   renderFarSilhouettes(ctx, state, camX, viewW, dark);
@@ -123,11 +129,12 @@ function drawDitherStrip(
   ctx.fillStyle = colA;
   ctx.fillRect(x, y, w, h);
   ctx.fillStyle = colB;
+  // Proper 2x2-cell Bayer 4x4 ordered dithering (uses all 16 tonal thresholds smoothly!)
   for (let row = 0; row < h; row += 2) {
-    const t = row / Math.max(1, h);
-    const bRow = BAYER_4X4[(y + row) & 3]!;
+    const t = (row + 1) / Math.max(1, h);
+    const bRow = BAYER_4X4[((y + row) >> 1) & 3]!;
     for (let col = 0; col < w; col += 2) {
-      if (t > bRow[(x + col) & 3]!) {
+      if (t > bRow[((x + col) >> 1) & 3]!) {
         ctx.fillRect(x + col, y + row, 2, 2);
       }
     }
@@ -190,31 +197,35 @@ function renderMidParallax(
   dark: number,
 ): void {
   const step = 4;
+  const refCol = lerpHex('#242123', '#100c0d', dark);
+  const desCol = lerpHex('#4a3324', '#18100f', dark);
+  const nidCol = lerpHex('#2c181d', '#11070a', dark);
+
   for (let sx = 0; sx < viewW; sx += step) {
     const wx = camX + sx;
     const ridgeX = wx * 0.5;
-    let h = 16;
-    let col: string = PAL.slateDark;
+    const tDes = Math.max(0, Math.min(1, (wx - (state.biomeRefugioEnd - 110)) / 220));
+    const tNid = Math.max(0, Math.min(1, (wx - (state.biomeDesiertoEnd - 110)) / 220));
 
-    if (wx < state.biomeRefugioEnd) {
-      h = 20 + Math.round(Math.sin(ridgeX * 0.03) * 8 + ((Math.floor(ridgeX / 12) * 7) % 10));
-      col = lerpHex('#242123', '#100c0d', dark);
-    } else if (wx < state.biomeDesiertoEnd) {
-      h = 14 + Math.round(Math.sin(ridgeX * 0.015) * 10 + Math.cos(ridgeX * 0.04) * 5);
-      col = lerpHex('#4a3324', '#18100f', dark);
-    } else {
-      h = 18 + Math.round(Math.abs(Math.sin(ridgeX * 0.05)) * 18);
-      col = lerpHex('#2c181d', '#11070a', dark);
-    }
+    const hRef = 20 + Math.sin(ridgeX * 0.03) * 8 + ((Math.floor(ridgeX / 12) * 7) % 10);
+    const hDes = 14 + Math.sin(ridgeX * 0.015) * 10 + Math.cos(ridgeX * 0.04) * 5;
+    const hNid = 18 + Math.abs(Math.sin(ridgeX * 0.05)) * 18;
+
+    const h = Math.round(
+      (hRef * (1 - tDes) + hDes * tDes) * (1 - tNid) + hNid * tNid,
+    );
+    let col = lerpHex(refCol, desCol, tDes);
+    col = lerpHex(col, nidCol, tNid);
+
     ctx.fillStyle = col;
     ctx.fillRect(sx, SKY_HORIZON_Y - h + 6, step, h + 16);
   }
 }
 
 /**
- * Renders ground planes, living background biome turf, combat Z-band road,
- * dynamic Mycelium/Carrion carpet, persistent Gore Decals, Peñón de Canterlot 2.5D Mountain,
- * Props, Veins, Bunker, Main Bases, and all Gothic Towers / Canterlot Legacy Relics!
+ * Renders ground planes with seamless organic biome transitions, living background biome turf,
+ * combat valley road, dynamic Mycelium carpet, Props, Peñón de Canterlot 2.5D Mountain & Ramp,
+ * Decals, Bunker, Main Bases, Mineral Veins, Caravans, and all Gothic Towers / Legacy Relics!
  */
 export function renderGroundAndStructures(
   ctx: CanvasRenderingContext2D,
@@ -228,34 +239,30 @@ export function renderGroundAndStructures(
   const desEnd = state.biomeDesiertoEnd;
   const segCount = state.myceliumGrid.length;
 
-  // 1. Background diorama strip & Combat valley road
-  const chunk = 8;
+  // 1. Background diorama strip & Combat valley road with silky-smooth biome transitions (ZERO hard seams or barcode bands!)
+  const chunk = 4;
   for (let wx = Math.floor(startX / chunk) * chunk; wx < endX; wx += chunk) {
     const sx = Math.round(wx - camX);
-    let bgGround: string = PAL.slateDark;
-    let roadTop: string = PAL.woodDark;
-    let roadMain: string = PAL.slateDark;
-    let fgDark: string = PAL.abyss;
+    const h1 = (Math.imul(wx ^ 0x9e3779b9, 2246822519) >>> 16) & 255;
+    const h2 = (Math.imul((wx + 37) ^ 0x85ebca6b, 3266489917) >>> 16) & 255;
 
-    if (wx < refEnd) {
-      bgGround = '#2d2824';
-      roadTop = '#3e352e';
-      roadMain = '#332b26';
-      fgDark = '#171211';
-    } else if (wx < desEnd) {
-      bgGround = '#694a31';
-      roadTop = '#7d5b3e';
-      roadMain = '#63462e';
-      fgDark = '#291c14';
-    } else {
-      bgGround = '#331d21';
-      roadTop = '#401e23';
-      roadMain = '#2c1519';
-      fgDark = '#14090b';
-    }
+    const tDes = Math.max(0, Math.min(1, (wx - (refEnd - 95)) / 190));
+    const tNid = Math.max(0, Math.min(1, (wx - (desEnd - 95)) / 190));
+
+    let bgGround = lerpHex('#2d2824', '#694a31', tDes);
+    bgGround = lerpHex(bgGround, '#331d21', tNid);
+    let roadTop = lerpHex('#3e352e', '#7d5b3e', tDes);
+    roadTop = lerpHex(roadTop, '#401e23', tNid);
+    let roadMain = lerpHex('#332b26', '#63462e', tDes);
+    roadMain = lerpHex(roadMain, '#2c1519', tNid);
+    let fgDark = lerpHex('#171211', '#291c14', tDes);
+    fgDark = lerpHex(fgDark, '#14090b', tNid);
 
     ctx.fillStyle = bgGround;
     ctx.fillRect(sx, SKY_HORIZON_Y, chunk, ROAD_TOP_Y - SKY_HORIZON_Y);
+    // Subtle dark horizon ground-band shading so background turf has real depth instead of flat color
+    ctx.fillStyle = 'rgba(11, 8, 9, 0.16)';
+    ctx.fillRect(sx, SKY_HORIZON_Y, chunk, 16);
     ctx.fillStyle = roadTop;
     ctx.fillRect(sx, ROAD_TOP_Y, chunk, 6);
     ctx.fillStyle = roadMain;
@@ -263,14 +270,13 @@ export function renderGroundAndStructures(
     ctx.fillStyle = fgDark;
     ctx.fillRect(sx, GROUND_BASE_Y, chunk, VIEW_H - GROUND_BASE_Y);
 
-    const h1 = (Math.imul(wx ^ 0x9e3779b9, 2246822519) >>> 16) & 255;
-    const h2 = (Math.imul((wx + 37) ^ 0x85ebca6b, 3266489917) >>> 16) & 255;
-    if (h1 < 90) {
-      ctx.fillStyle = wx < refEnd ? PAL.slateMid : wx < desEnd ? PAL.sandLight : PAL.fleshDark;
-      ctx.fillRect(sx + (h1 % 5), ROAD_TOP_Y + 8 + (h2 % 38), 3 + (h1 % 3), 1);
+    // Cobble / pebble / cracked-bone ground grain
+    if (h1 < 96) {
+      ctx.fillStyle = tDes < 0.5 ? PAL.slateMid : tNid < 0.5 ? PAL.sandLight : PAL.fleshDark;
+      ctx.fillRect(sx + (h1 % 4), ROAD_TOP_Y + 8 + (h2 % 38), 3 + (h1 % 3), 1);
     }
-    if (h2 < 85) {
-      ctx.fillStyle = wx < desEnd ? PAL.sandAbyss : PAL.abyss;
+    if (h2 < 88) {
+      ctx.fillStyle = tNid < 0.5 ? PAL.sandAbyss : PAL.abyss;
       ctx.fillRect(sx + (h2 % 4), ROAD_TOP_Y + 11 + ((h1 * 3) % 34), 3, 1);
     }
   }
@@ -307,17 +313,22 @@ export function renderGroundAndStructures(
     }
   }
 
-  // 2b. EL PEÑÓN DE CANTERLOT (Elevated 2.5D Granite & Weathered Marble Plateau + Single Ramp!)
-  if (state.canterlotBase && MOUNTAIN_RIGHT_X + 80 > camX && RAMP_FOOT_X - 80 < camX + viewW) {
+  // 3. Living Background Props (drawn BEFORE Peñón Mountain so mountain & ramp always cleanly occlude background!)
+  for (const prop of state.props) {
+    if (prop.x < camX - 90 || prop.x > camX + viewW + 90) continue;
+    drawBackgroundProp(ctx, prop, Math.round(prop.x - camX), state.time);
+  }
+
+  // 4. EL PEÑÓN DE CANTERLOT (Monumental 2.5D Granite & Weathered Marble Plateau + Single Stone Ramp!)
+  if (state.canterlotBase && MOUNTAIN_RIGHT_X + 100 > camX && RAMP_FOOT_X - 90 < camX + viewW) {
     drawCanterlotMountainAndRamp(ctx, state, camX);
   }
 
-  // 3. Persistent Seeded Gore, Bone & Burrow Crater Decals (elevation-aware!)
+  // 5. Persistent Seeded Gore, Bone & Burrow Crater Decals (uses exact getEntityGroundY so terrace decals never overhang!)
   for (const d of state.decals) {
     if (d.x < camX - 36 || d.x > camX + viewW + 36) continue;
     const sx = Math.round(d.x - camX);
-    const elevY = getElevationOffsetY(d.elevation, d.x);
-    const sy = zToScreenY(d.z) - elevY;
+    const sy = getEntityGroundY(d.z, d.elevation, d.x);
     const j1 = (d.seed % 7) - 3;
     const j2 = ((d.seed >> 3) % 5) - 2;
     const j3 = ((d.seed >> 6) % 9) - 4;
@@ -356,18 +367,12 @@ export function renderGroundAndStructures(
     }
   }
 
-  // 4. Living Background Props
-  for (const prop of state.props) {
-    if (prop.x < camX - 90 || prop.x > camX + viewW + 90) continue;
-    drawBackgroundProp(ctx, prop, Math.round(prop.x - camX), state.time);
-  }
-
-  // 5. Sanctuary Safe Bunker
+  // 6. Sanctuary Safe Bunker
   if (BUNKER_X > camX - 90 && BUNKER_X < camX + viewW + 90) {
     drawSanctuaryBunker(ctx, state, Math.round(BUNKER_X - camX));
   }
 
-  // 6. Main Bases (Bastión del Refugio, Corazón del Nido, and Trono de la Aguja de Canterlot!)
+  // 7. Main Bases (Bastión del Refugio, Corazón del Nido, and Trono de la Aguja de Canterlot!)
   if (HEALTHY_BASE_X > camX - 110 && HEALTHY_BASE_X < camX + viewW + 110) {
     drawHealthyMainBase(ctx, state, Math.round(HEALTHY_BASE_X - camX));
   }
@@ -378,19 +383,19 @@ export function renderGroundAndStructures(
     drawCanterlotMainBase(ctx, state, Math.round(MOUNTAIN_BASE_X - camX));
   }
 
-  // 7. Desert Mineral Veins
+  // 8. Desert Mineral Veins
   for (const v of state.veins) {
     if (v.x < camX - 50 || v.x > camX + viewW + 50) continue;
     const isSurged = state.amberSurgeTimer > 0 && state.amberSurgeVeinId === v.id;
     drawMineralVein(ctx, v, Math.round(v.x - camX), zToScreenY(v.z), state.time, isSurged);
   }
 
-  // 7b. Dynamic Contested Desert Objective: Lost Canterlot Supply Caravan
+  // 8b. Dynamic Contested Desert Objective: Lost Canterlot Supply Caravan
   if (state.caravan && state.caravan.x > camX - 70 && state.caravan.x < camX + viewW + 70) {
     drawDesertCaravan(ctx, state.caravan, Math.round(state.caravan.x - camX), state.time);
   }
 
-  // 8. Tactical Build Nodes, Buried Desert Relics & All 14 Constructed Structures
+  // 9. Tactical Build Nodes, Buried Desert Relics & All 14 Constructed Structures
   for (const node of state.buildNodes) {
     if (node.x < camX - 70 || node.x > camX + viewW + 70) continue;
     drawBuildNodeAndTower(ctx, state, node, Math.round(node.x - camX));
@@ -398,53 +403,101 @@ export function renderGroundAndStructures(
 }
 
 /**
- * Renders the monumental elevated Peñón de Canterlot (granite & weathered marble plateau,
- * sheer eastern cliff, ancient gothic arches, torn royal crimson banners, and the SINGLE
- * stepped stone ascent ramp from RAMP_FOOT_X to RAMP_TOP_X).
+ * Renders the monumental elevated Peñón de Canterlot:
+ * - Natural jagged granite/sandstone mountain escarpment tapering cleanly into the Desert sand
+ * - Carved cathedral retaining wall with pointed gothic lancet arches, buttress plinths & royal crimson banners
+ * - Wide 30px walkable weathered marble terrace (166..196) with rear balustrade, stone flagstones & gilded overhang
+ * - Grand single stepped stone entrance ramp (RAMP_FOOT_X -> RAMP_TOP_X) anchored cleanly with boulders & sand drifts
  */
 function drawCanterlotMountainAndRamp(
   ctx: CanvasRenderingContext2D,
   state: WorldState,
   camX: number,
 ): void {
-  const topY = ROAD_TOP_Y - MOUNTAIN_ELEVATION_PX;
+  const topY = ROAD_TOP_Y - MOUNTAIN_ELEVATION_PX; // 166
   const platLeft = Math.round(RAMP_TOP_X - camX);
   const platRight = Math.round(MOUNTAIN_RIGHT_X - camX);
   const platW = platRight - platLeft;
-  const cliffBot = ROAD_TOP_Y + 4;
-  const cliffH = cliffBot - topY;
+  const cliffBot = ROAD_TOP_Y + 4; // 236
+  const deckBotY = topY + 30; // 196 (units stand solidly at 170..190!)
+  const wallH = cliffBot - deckBotY; // 40px cathedral cliff face below terrace
 
-  // 1. Massive weathered marble/granite mountain cliff body under the summit
-  px(ctx, platLeft - 6, topY + 26, PAL.ink, platW + 24, cliffH - 24);
-  px(ctx, platLeft - 4, topY + 28, PAL.slateDark, platW + 20, cliffH - 26);
-  // Chiseled vertical granite buttresses & carved ruined cathedral relief arches along cliff face!
-  for (let bx = platLeft + 14; bx < platRight - 14; bx += 56) {
-    px(ctx, bx, topY + 28, PAL.marbleDark, 14, cliffH - 26);
-    px(ctx, bx + 2, topY + 28, PAL.marbleMid, 4, cliffH - 28);
-    // Dark recessed gothic arch niche between buttresses
-    px(ctx, bx + 20, topY + 34, PAL.abyss, 26, cliffH - 36);
-    px(ctx, bx + 22, topY + 32, PAL.slateMid, 22, 3);
-    // Torn royal crimson banner hanging over cliff wall
-    const sway = Math.round(Math.sin(state.time * 3.2 + bx * 0.05) * 1.5);
-    px(ctx, bx + 30, topY + 28, PAL.royalCrimson, 7, 22);
-    px(ctx, bx + 31 + sway, topY + 48, PAL.royalCrimsonLight, 5, 6);
-    px(ctx, bx + 32, topY + 30, PAL.goldMid, 3, 14);
+  // 1. Natural stepped eastern mountain crag & rocky talus slope tapering organically into the Desert!
+  const cragSteps = [
+    { dx: 0, w: 14, top: topY + 12, col: PAL.slateDark },
+    { dx: 8, w: 18, top: topY + 24, col: PAL.slateMid },
+    { dx: 18, w: 22, top: topY + 38, col: PAL.slateDark },
+    { dx: 28, w: 24, top: topY + 50, col: PAL.sandAbyss },
+    { dx: 38, w: 24, top: topY + 59, col: PAL.sandDark },
+  ];
+  for (const s of cragSteps) {
+    px(ctx, platRight + s.dx, s.top - 1, PAL.ink, s.w + 2, cliffBot - s.top + 2);
+    px(ctx, platRight + s.dx + 1, s.top, s.col, s.w, cliffBot - s.top);
+    px(ctx, platRight + s.dx + 2, s.top + 1, PAL.marbleDark, Math.max(4, s.w - 6), 3);
   }
-  // Sheer eastern cliff drop-off crags
-  px(ctx, platRight + 6, topY + 32, PAL.ink, 14, cliffH - 30);
-  px(ctx, platRight + 8, topY + 38, PAL.slateMid, 12, cliffH - 36);
-  px(ctx, platRight + 16, topY + 52, PAL.sandDark, 14, cliffH - 50);
+  // Scattered limestone scree boulders grounding the eastern flank into desert dust
+  pEllipse(ctx, platRight + 54, cliffBot - 1, 14, 4, PAL.sandAbyss);
+  pEllipse(ctx, platRight + 48, cliffBot - 4, 8, 5, PAL.slateDark);
+  px(ctx, platRight + 45, cliffBot - 7, PAL.slateMid, 5, 2);
 
-  // 2. Elevated Marble-Cobblestone Summit Road & Gilded Parapet Lip
-  px(ctx, platLeft - 2, topY - 2, PAL.ink, platW + 10, 32);
-  px(ctx, platLeft, topY, PAL.marbleMid, platW + 6, 6);
-  px(ctx, platLeft, topY + 6, PAL.marbleDark, platW + 6, 22);
-  // Subtle funeral-gold royal trim line running along the summit terrace
-  px(ctx, platLeft + 4, topY + 4, PAL.goldDeep, platW - 2, 2);
-  px(ctx, platLeft, topY + 26, PAL.marbleLight, platW + 6, 3);
-  px(ctx, platLeft, topY + 29, PAL.goldDeep, platW + 6, 2);
+  // 2. Massive weathered granite & marble cathedral retaining cliff under the summit terrace
+  px(ctx, platLeft - 6, deckBotY, PAL.ink, platW + 14, wallH + 2);
+  px(ctx, platLeft - 4, deckBotY + 1, PAL.slateDark, platW + 10, wallH);
+  // Deep cast shadow directly under overhanging gilded marble parapet ledge
+  px(ctx, platLeft - 4, deckBotY + 1, PAL.abyss, platW + 10, 5);
 
-  // 3. THE SINGLE STONE ENTRANCE RAMP (RAMP_FOOT_X = 1760 -> RAMP_TOP_X = 1910)
+  // Carved marble buttresses with wide stone plinths & pointed gothic lancet arch recesses!
+  for (let bx = platLeft + 10; bx < platRight - 22; bx += 58) {
+    // Buttress shaft + capital + grounded plinth
+    px(ctx, bx, deckBotY + 1, PAL.marbleDark, 14, wallH - 1);
+    px(ctx, bx + 2, deckBotY + 4, PAL.marbleMid, 4, wallH - 6);
+    px(ctx, bx - 2, deckBotY + 2, PAL.marbleLight, 18, 3);
+    px(ctx, bx - 3, cliffBot - 5, PAL.ink, 20, 6);
+    px(ctx, bx - 2, cliffBot - 4, PAL.marbleDark, 18, 4);
+    px(ctx, bx - 1, cliffBot - 4, PAL.marbleMid, 16, 1);
+
+    // Pointed gothic lancet arch recess between buttresses
+    const ax = bx + 20;
+    const aw = 30;
+    px(ctx, ax, deckBotY + 11, PAL.abyss, aw, wallH - 12);
+    px(ctx, ax + 3, deckBotY + 8, PAL.abyss, aw - 6, 4);
+    px(ctx, ax + 7, deckBotY + 5, PAL.abyss, aw - 14, 4);
+    // Carved arch molding rim
+    px(ctx, ax + 2, deckBotY + 7, PAL.marbleDark, aw - 4, 2);
+    px(ctx, ax + 6, deckBotY + 4, PAL.marbleMid, aw - 12, 2);
+    // Tattered royal crimson & tarnished-gold cathedral tapestry hanging inside arch
+    const sway = Math.round(Math.sin(state.time * 3.0 + bx * 0.05) * 1.2);
+    px(ctx, ax + 11, deckBotY + 5, PAL.royalCrimson, 8, 20);
+    px(ctx, ax + 12 + sway, deckBotY + 24, PAL.royalCrimsonLight, 6, 6);
+    px(ctx, ax + 14, deckBotY + 7, PAL.goldMid, 2, 14);
+    // Drifted desert sand mound grounding the cliff base
+    pEllipse(ctx, ax + 15, cliffBot + 1, 14, 3, PAL.sandDark);
+  }
+
+  // 3. Wide Walkable Weathered Marble Summit Terrace (166..196)
+  // Rear carved crenellated balustrade along back edge behind towers
+  px(ctx, platLeft - 2, topY - 4, PAL.ink, platW + 8, 6);
+  px(ctx, platLeft, topY - 3, PAL.marbleDark, platW + 4, 4);
+  for (let cx = platLeft + 4; cx < platRight - 4; cx += 14) {
+    px(ctx, cx, topY - 5, PAL.marbleMid, 8, 3);
+    px(ctx, cx + 1, topY - 5, PAL.marbleLight, 6, 1);
+  }
+  // Main flat walkable marble terrace deck (166..196)
+  px(ctx, platLeft - 2, topY, PAL.ink, platW + 8, 32);
+  px(ctx, platLeft, topY + 1, PAL.marbleDark, platW + 4, 27);
+  px(ctx, platLeft, topY + 1, PAL.marbleMid, platW + 4, 5);
+  // Alternating weathered flagstone paving courses across terrace floor
+  for (let fx = platLeft + 4; fx < platRight - 6; fx += 24) {
+    px(ctx, fx, topY + 7, PAL.slateMid, 20, 8);
+    px(ctx, fx + 10, topY + 16, PAL.slateMid, 20, 8);
+    px(ctx, fx + 20, topY + 7, PAL.ink, 1, 18);
+  }
+  // Subtle royal tarnished-gold inlaid strip & thick overhanging front marble parapet curb (193..197)
+  px(ctx, platLeft + 2, topY + 25, PAL.goldDeep, platW, 2);
+  px(ctx, platLeft - 2, topY + 27, PAL.marbleLight, platW + 8, 3);
+  px(ctx, platLeft - 2, topY + 30, PAL.goldMid, platW + 8, 2);
+
+  // 4. THE SINGLE GRAND STEPPED STONE ENTRANCE RAMP (RAMP_FOOT_X = 1760 -> RAMP_TOP_X = 1910)
   const rampStartX = Math.round(RAMP_FOOT_X - camX);
   const rampEndX = Math.round(RAMP_TOP_X - camX);
   const rampSpan = Math.max(1, rampEndX - rampStartX);
@@ -454,31 +507,58 @@ function drawCanterlotMountainAndRamp(
     const rx = Math.round(rampStartX + t * rampSpan);
     const ry = Math.round(ROAD_TOP_Y - t * MOUNTAIN_ELEVATION_PX);
     const colW = Math.ceil(rampSpan / steps) + 1;
-    // Stone support masonry beneath ramp
-    px(ctx, rx, ry + 26, PAL.ink, colW, Math.max(2, cliffBot - (ry + 24)));
-    px(ctx, rx, ry + 27, PAL.slateDark, colW, Math.max(1, cliffBot - (ry + 26)));
-    // Cobblestone stepped ramp deck
-    px(ctx, rx, ry - 2, PAL.ink, colW, 30);
-    px(ctx, rx, ry, i % 2 === 0 ? PAL.marbleLight : PAL.marbleMid, colW, 5);
-    px(ctx, rx, ry + 5, PAL.marbleDark, colW, 21);
-    px(ctx, rx, ry + 25, PAL.goldDeep, colW, 2);
+
+    // Solid granite retaining wall beneath the ramp all the way into desert floor
+    const supportTop = ry + 27;
+    const supportH = Math.max(2, cliffBot - supportTop + 2);
+    px(ctx, rx, supportTop, PAL.ink, colW, supportH);
+    px(ctx, rx, supportTop + 1, i % 6 < 2 ? PAL.marbleDark : PAL.slateDark, colW, Math.max(1, supportH - 2));
+    // Blind pointed niche under upper half of ramp for architectural continuity
+    if (t > 0.38 && t < 0.86 && supportH > 18 && i % 8 >= 2 && i % 8 <= 5) {
+      px(ctx, rx, supportTop + 6, PAL.abyss, colW, Math.max(4, supportH - 12));
+    }
+
+    // Stepped cobblestone ramp deck (28px deep to match getEntityGroundY cleanly!)
+    px(ctx, rx, ry - 3, PAL.ink, colW, 33);
+    // Low carved back parapet rail climbing along ramp
+    px(ctx, rx, ry - 2, i % 3 === 0 ? PAL.marbleLight : PAL.marbleMid, colW, 4);
+    // Weathered carved stone stair tread (cohesive slate/marble steps with subtle 1px riser groove)
+    px(ctx, rx, ry + 2, i % 2 === 0 ? PAL.marbleDark : PAL.slateMid, colW, 24);
+    if (i % 2 === 0) {
+      px(ctx, rx, ry + 2, PAL.marbleMid, 1, 24);
+    }
+    // Front gilded curb line descending alongside steps
+    px(ctx, rx, ry + 26, PAL.marbleLight, colW, 2);
+    px(ctx, rx, ry + 28, PAL.goldDeep, colW, 2);
   }
-  // Ramp entry stone marker & golden torch brazier at RAMP_FOOT_X
-  px(ctx, rampStartX - 6, ROAD_TOP_Y - 16, PAL.ink, 8, 22);
-  px(ctx, rampStartX - 5, ROAD_TOP_Y - 15, PAL.marbleMid, 6, 20);
-  px(ctx, rampStartX - 4, ROAD_TOP_Y - 19, PAL.goldBright, 4, 4);
+
+  // Organic rocky scree & sand drift blending the ramp foot seamlessly into the Desert valley road!
+  pEllipse(ctx, rampStartX - 2, ROAD_TOP_Y + 26, 18, 5, PAL.sandDark);
+  pEllipse(ctx, rampStartX + 8, ROAD_TOP_Y + 28, 16, 4, PAL.sandAbyss);
+  px(ctx, rampStartX - 10, ROAD_TOP_Y + 21, PAL.marbleDark, 8, 5);
+  px(ctx, rampStartX - 9, ROAD_TOP_Y + 20, PAL.marbleMid, 5, 2);
+
+  // Ramp entry royal marble obelisk pillar & flickering golden brazier at RAMP_FOOT_X
+  px(ctx, rampStartX - 9, ROAD_TOP_Y - 18, PAL.ink, 10, 23);
+  px(ctx, rampStartX - 8, ROAD_TOP_Y - 17, PAL.marbleDark, 8, 21);
+  px(ctx, rampStartX - 7, ROAD_TOP_Y - 16, PAL.marbleLight, 3, 18);
+  px(ctx, rampStartX - 7, ROAD_TOP_Y - 21, PAL.goldMid, 6, 4);
+  const fl = Math.floor(state.time * 8) % 2;
+  px(ctx, rampStartX - 6, ROAD_TOP_Y - 24 - fl, PAL.goldBright, 4, 4 + fl);
+  px(ctx, rampStartX - 5, ROAD_TOP_Y - 24, PAL.goldPale, 2, 2);
+
   // Crisp signifier tag at ramp entrance
   ctx.font = 'bold 6px monospace';
   ctx.textAlign = 'center';
   ctx.fillStyle = PAL.ink;
-  ctx.fillText('▲ ACCESO AGUJA', rampStartX + 18, ROAD_TOP_Y - 22);
+  ctx.fillText('▲ ACCESO AGUJA', rampStartX + 20, ROAD_TOP_Y - 25);
   ctx.fillStyle = PAL.goldPale;
-  ctx.fillText('▲ ACCESO AGUJA', rampStartX + 17, ROAD_TOP_Y - 23);
+  ctx.fillText('▲ ACCESO AGUJA', rampStartX + 19, ROAD_TOP_Y - 26);
 }
 
 /**
  * Renders El Trono de la Aguja de Canterlot (weathered marble & funeral-gold cathedral fortress
- * perched atop the mountain summit, strictly gothic with ZERO neon).
+ * perched solidly atop the mountain summit terrace, strictly gothic with ZERO neon).
  */
 function drawCanterlotMainBase(
   ctx: CanvasRenderingContext2D,
@@ -490,19 +570,34 @@ function drawCanterlotMainBase(
   const y = ROAD_TOP_Y + 6 - MOUNTAIN_ELEVATION_PX;
   const dmgPct = 1 - base.hp / base.maxHp;
 
+  // Grounding marble plinth shadow on summit terrace
+  pEllipse(ctx, sx, y + 1, 46, 5, 'rgba(11, 8, 9, 0.45)');
+
   // Monumental gothic marble keep & gilded flying buttresses
   px(ctx, sx - 42, y - 82, PAL.ink, 84, 82);
   px(ctx, sx - 40, y - 80, PAL.marbleDark, 80, 80);
   px(ctx, sx - 36, y - 78, PAL.marbleMid, 72, 22);
   px(ctx, sx - 34, y - 76, PAL.marbleLight, 68, 6);
+  // Subtle masonry ashlar joints & lancet side recesses
+  for (let row = 18; row <= 54; row += 12) {
+    px(ctx, sx - 39, y - row, PAL.slateDark, 78, 1);
+  }
+  px(ctx, sx - 34, y - 48, PAL.abyss, 10, 22);
+  px(ctx, sx - 32, y - 51, PAL.abyss, 6, 4);
+  px(ctx, sx - 31, y - 46, PAL.royalCrimson, 4, 14);
+  px(ctx, sx + 24, y - 48, PAL.abyss, 10, 22);
+  px(ctx, sx + 26, y - 51, PAL.abyss, 6, 4);
+  px(ctx, sx + 27, y - 46, PAL.royalCrimson, 4, 14);
 
   // Twin side cathedral towers + towering central solar spire
   px(ctx, sx - 38, y - 104, PAL.ink, 18, 28);
   px(ctx, sx - 36, y - 102, PAL.marbleMid, 14, 26);
   px(ctx, sx - 34, y - 112, PAL.goldDeep, 10, 10);
+  px(ctx, sx - 31, y - 118, PAL.goldMid, 4, 6);
   px(ctx, sx + 20, y - 104, PAL.ink, 18, 28);
   px(ctx, sx + 22, y - 102, PAL.marbleMid, 14, 26);
   px(ctx, sx + 24, y - 112, PAL.goldDeep, 10, 10);
+  px(ctx, sx + 27, y - 118, PAL.goldMid, 4, 6);
 
   px(ctx, sx - 17, y - 122, PAL.ink, 34, 46);
   px(ctx, sx - 15, y - 120, PAL.marbleLight, 30, 44);
@@ -517,17 +612,22 @@ function drawCanterlotMainBase(
   px(ctx, sx - 1, y - 94, PAL.goldPale, 2, 4);
 
   const wave = Math.round(Math.sin(state.time * 4.5) * 2);
-  px(ctx, sx - 31, y - 126, PAL.goldMid, 2, 16);
-  px(ctx, sx - 29, y - 125, PAL.royalCrimson, 14, 7);
-  px(ctx, sx - 21, y - 124 + wave, PAL.royalCrimsonLight, 6, 5);
-  px(ctx, sx - 25, y - 123, PAL.goldBright, 4, 2);
+  px(ctx, sx - 31, y - 128, PAL.goldMid, 2, 18);
+  px(ctx, sx - 29, y - 127, PAL.royalCrimson, 14, 7);
+  px(ctx, sx - 21, y - 126 + wave, PAL.royalCrimsonLight, 6, 5);
+  px(ctx, sx - 25, y - 125, PAL.goldBright, 4, 2);
 
-  // Sealed Gilded Vault Doors
+  // Sealed Gilded Vault Doors + Flanking Warm Braziers
   px(ctx, sx - 15, y - 38, PAL.ink, 30, 38);
   px(ctx, sx - 13, y - 36, PAL.goldDeep, 26, 36);
   px(ctx, sx - 11, y - 34, PAL.goldMid, 10, 34);
   px(ctx, sx + 1, y - 34, PAL.goldMid, 10, 34);
   px(ctx, sx - 1, y - 36, PAL.ink, 2, 36);
+  const fl = Math.floor(state.time * 9) % 2;
+  px(ctx, sx - 21, y - 14, PAL.ironDark, 5, 14);
+  px(ctx, sx - 20, y - 18 - fl, PAL.goldBright, 3, 4 + fl);
+  px(ctx, sx + 16, y - 14, PAL.ironDark, 5, 14);
+  px(ctx, sx + 17, y - 18 - (1 - fl), PAL.goldBright, 3, 4 + (1 - fl));
 
   if (dmgPct > 0.25) {
     pLine(ctx, sx - 22, y - 66, sx - 8, y - 36, PAL.ink, 2);
@@ -617,38 +717,35 @@ function drawBackgroundProp(
   time: number,
 ): void {
   const y = BG_LIFE_Y;
+  const vergeY = ROAD_TOP_Y - 1; // Solidly grounded on the road verge (ZERO floating props!)
   const shakeX = prop.shakeTimer > 0 ? Math.round(Math.sin(time * 55) * 2) : 0;
   const x = sx + shakeX;
 
   switch (prop.kind) {
     case 'sanctuary_house': {
-      // Gothic weathered timber & stone Equestrian cottage with smoking chimney
+      // Gothic weathered timber & stone Equestrian cottage with smoking chimney & ground shadow
+      pEllipse(ctx, x, y + 1, 28, 4, 'rgba(11, 8, 9, 0.35)');
       px(ctx, x - 26, y - 34, PAL.slateDark, 52, 34);
       px(ctx, x - 24, y - 32, PAL.woodDark, 48, 30);
-      // Timber cross-beams
       px(ctx, x - 24, y - 20, PAL.woodMid, 48, 2);
       px(ctx, x - 2, y - 32, PAL.woodMid, 4, 30);
-      // Pitched slate roof
       for (let r = 0; r < 14; r++) {
         px(ctx, x - 30 + r * 2, y - 34 - r, PAL.ironDark, 60 - r * 4, 2);
       }
-      // Chimney & rising ash wisp
       px(ctx, x + 12, y - 50, PAL.slateMid, 7, 16);
       const smokeOff = Math.round(Math.sin(time * 2 + x) * 3);
       px(ctx, x + 14 + smokeOff, y - 56, PAL.slateLight, 3, 4);
-      // Warm tallow hearth window
       px(ctx, x - 16, y - 16, PAL.ink, 9, 9);
       px(ctx, x - 15, y - 15, PAL.tallowMid, 7, 7);
       px(ctx, x - 14, y - 14, PAL.tallowBright, 3, 3);
       px(ctx, x + 8, y - 16, PAL.ink, 9, 9);
       px(ctx, x + 9, y - 15, PAL.tallowDeep, 7, 7);
-      // Wooden door
       px(ctx, x - 4, y - 14, PAL.ink, 8, 14);
       px(ctx, x - 3, y - 13, PAL.woodMid, 6, 13);
       break;
     }
     case 'crate_stack': {
-      // Stacked wooden storage crates managed by Sanctuary civilians!
+      pEllipse(ctx, x, y + 1, 16, 3, 'rgba(11, 8, 9, 0.35)');
       const boxes = [
         { dx: -14, dy: -11, w: 12, h: 11 },
         { dx: -1, dy: -11, w: 13, h: 11 },
@@ -663,7 +760,7 @@ function drawBackgroundProp(
       break;
     }
     case 'campfire': {
-      // Crackling Sanctuary campfire with stone ring
+      pEllipse(ctx, x, y, 10, 3, 'rgba(11, 8, 9, 0.4)');
       px(ctx, x - 8, y - 3, PAL.slateMid, 16, 4);
       px(ctx, x - 5, y - 5, PAL.woodDark, 10, 3);
       const flick = Math.floor(time * 9 + x) % 3;
@@ -674,18 +771,18 @@ function drawBackgroundProp(
       break;
     }
     case 'mess_table': {
-      // Rustic wooden table with ration bowls where civilians eat!
+      pEllipse(ctx, x, y + 1, 17, 3, 'rgba(11, 8, 9, 0.32)');
       px(ctx, x - 16, y - 9, PAL.ink, 32, 3);
       px(ctx, x - 15, y - 8, PAL.woodLight, 30, 2);
       px(ctx, x - 13, y - 6, PAL.woodDark, 3, 6);
       px(ctx, x + 10, y - 6, PAL.woodDark, 3, 6);
-      // Wooden bowls & bread
       px(ctx, x - 10, y - 11, PAL.boneShadow, 5, 2);
       px(ctx, x + 4, y - 11, PAL.boneShadow, 5, 2);
       px(ctx, x - 2, y - 11, PAL.tallowMid, 4, 2);
       break;
     }
     case 'lantern_post': {
+      pEllipse(ctx, x, y + 1, 5, 2, 'rgba(11, 8, 9, 0.4)');
       px(ctx, x - 1, y - 34, PAL.ironDark, 3, 34);
       px(ctx, x - 1, y - 34, PAL.ironMid, 9, 2);
       px(ctx, x + 5, y - 32, PAL.ink, 5, 7);
@@ -694,73 +791,155 @@ function drawBackgroundProp(
       break;
     }
     case 'quarantine_sign': {
-      px(ctx, x - 1, y - 24, PAL.woodDark, 3, 24);
-      px(ctx, x - 11, y - 24, PAL.ink, 22, 11);
-      px(ctx, x - 10, y - 23, PAL.woodMid, 20, 9);
-      px(ctx, x - 7, y - 20, PAL.bloodFresh, 14, 2);
-      px(ctx, x - 5, y - 17, PAL.bone, 10, 1);
+      pEllipse(ctx, x, vergeY, 7, 2, 'rgba(11, 8, 9, 0.4)');
+      px(ctx, x - 1, vergeY - 24, PAL.woodDark, 3, 24);
+      px(ctx, x - 11, vergeY - 24, PAL.ink, 22, 11);
+      px(ctx, x - 10, vergeY - 23, PAL.woodMid, 20, 9);
+      px(ctx, x - 7, vergeY - 20, PAL.bloodFresh, 14, 2);
+      px(ctx, x - 5, vergeY - 17, PAL.bone, 10, 1);
       break;
     }
     case 'desert_ribcage': {
-      // Giant bleached bones jutting from desert sand
-      px(ctx, x - 18, y - 3, PAL.sandDark, 36, 4);
-      for (let r = -12; r <= 12; r += 6) {
-        pLine(ctx, x + r, y - 2, x + r - 3, y - 15, PAL.boneShadow, 2);
-        pLine(ctx, x + r - 3, y - 15, x + r + 3, y - 18, PAL.bone, 1);
+      // Giant bleached Equestrian beast ribs firmly embedded in a sculpted desert sand drift
+      pEllipse(ctx, x, vergeY + 1, 22, 4, 'rgba(11, 8, 9, 0.32)');
+      pEllipse(ctx, x, vergeY - 1, 20, 4, PAL.sandDark);
+      pEllipse(ctx, x, vergeY - 2, 16, 3, PAL.sandMid);
+      // Segmented spine ridge along the sand
+      px(ctx, x - 14, vergeY - 4, PAL.boneShadow, 26, 2);
+      for (let r = -12; r <= 10; r += 5) {
+        const ribH = 14 - Math.abs(r) * 0.35;
+        pLine(ctx, x + r, vergeY - 3, x + r - 3, vergeY - Math.round(ribH), PAL.ink, 3);
+        pLine(ctx, x + r, vergeY - 3, x + r - 3, vergeY - Math.round(ribH), PAL.boneShadow, 2);
+        pLine(ctx, x + r - 3, vergeY - Math.round(ribH), x + r + 2, vergeY - Math.round(ribH) - 3, PAL.bone, 1);
       }
+      // Weathered bleached skull resting beside ribs
+      px(ctx, x + 13, vergeY - 7, PAL.ink, 7, 6);
+      px(ctx, x + 14, vergeY - 6, PAL.bone, 5, 4);
+      px(ctx, x + 15, vergeY - 5, PAL.ink, 2, 2);
       break;
     }
     case 'ruined_wagon': {
-      px(ctx, x - 18, y - 12, PAL.woodDark, 30, 8);
-      px(ctx, x - 16, y - 11, PAL.woodMid, 26, 5);
-      pEllipse(ctx, x - 10, y - 4, 6, 6, PAL.woodDark);
-      pEllipse(ctx, x - 10, y - 4, 4, 4, PAL.sandDark);
-      pLine(ctx, x + 8, y - 10, x + 20, y - 3, PAL.woodLight, 2);
+      // Wrecked supply wagon half-buried in desert ash/sand on the roadside verge (NEVER blocking road!)
+      pEllipse(ctx, x, vergeY + 1, 24, 4, 'rgba(11, 8, 9, 0.35)');
+      // Tilted broken wooden cart body with iron bands
+      px(ctx, x - 19, vergeY - 14, PAL.ink, 32, 11);
+      px(ctx, x - 18, vergeY - 13, PAL.woodDark, 30, 9);
+      px(ctx, x - 17, vergeY - 12, PAL.woodMid, 28, 4);
+      px(ctx, x - 12, vergeY - 13, PAL.ironDark, 2, 9);
+      px(ctx, x + 4, vergeY - 13, PAL.ironDark, 2, 9);
+      // Tattered parchment canopy bow sticking up from wreck
+      pLine(ctx, x - 14, vergeY - 13, x - 9, vergeY - 21, PAL.woodLight, 2);
+      pLine(ctx, x - 9, vergeY - 21, x + 1, vergeY - 17, PAL.boneShadow, 2);
+      px(ctx, x - 11, vergeY - 19, PAL.parchment, 8, 3);
+      // Snapped wooden draft shaft angled down into sand
+      pLine(ctx, x + 10, vergeY - 9, x + 22, vergeY - 1, PAL.ink, 3);
+      pLine(ctx, x + 10, vergeY - 9, x + 21, vergeY - 1, PAL.woodLight, 1);
+      // Detailed half-sunken spoked wooden wheel
+      pEllipse(ctx, x - 8, vergeY - 4, 7, 7, PAL.ink);
+      pEllipse(ctx, x - 8, vergeY - 4, 5, 5, PAL.woodMid);
+      pEllipse(ctx, x - 8, vergeY - 4, 3, 3, PAL.sandDark);
+      px(ctx, x - 13, vergeY - 5, PAL.woodDark, 10, 1);
+      px(ctx, x - 9, vergeY - 9, PAL.woodDark, 1, 10);
+      px(ctx, x - 9, vergeY - 5, PAL.ironMid, 2, 2);
+      // Drifted sand mound burying lower wheel rim
+      pEllipse(ctx, x - 6, vergeY, 16, 3, PAL.sandMid);
+      pEllipse(ctx, x + 4, vergeY + 1, 12, 2, PAL.sandDark);
       break;
     }
     case 'desert_spire': {
-      px(ctx, x - 14, y - 38, PAL.sandDark, 28, 38);
-      px(ctx, x - 10, y - 52, PAL.sandMid, 18, 16);
-      px(ctx, x - 6, y - 58, PAL.sandLight, 9, 8);
+      // Tapered eroded sandstone monolith with grounded rocky talus base (NO floating square!)
+      pEllipse(ctx, x, vergeY - 2, 24, 5, 'rgba(11, 8, 9, 0.28)');
+      pEllipse(ctx, x, vergeY - 4, 22, 6, PAL.sandAbyss);
+      px(ctx, x - 18, vergeY - 18, PAL.sandAbyss, 36, 15);
+      px(ctx, x - 16, vergeY - 22, PAL.sandDark, 32, 16);
+      px(ctx, x - 12, vergeY - 38, PAL.sandDark, 24, 22);
+      px(ctx, x - 10, vergeY - 48, PAL.sandMid, 18, 16);
+      px(ctx, x - 6, vergeY - 56, PAL.sandLight, 10, 10);
+      // Horizontal wind-erosion ledges & shadow fissures
+      px(ctx, x - 15, vergeY - 20, PAL.sandMid, 20, 2);
+      px(ctx, x - 11, vergeY - 34, PAL.sandLight, 14, 2);
+      px(ctx, x + 3, vergeY - 42, PAL.sandAbyss, 6, 26);
       break;
     }
     case 'ruin_wall': {
-      // Crumbling gothic stone ruin wall extending to road edge so idle Infected bonk right against it!
+      // Jagged shattered gothic cathedral wall ruin anchored solidly into the road edge (bonked by idle Infected!)
       const wallBot = ROAD_TOP_Y + 8;
-      px(ctx, x - 7, wallBot - 44, PAL.ink, 15, 44);
-      px(ctx, x - 6, wallBot - 43, PAL.slateDark, 13, 43);
-      px(ctx, x - 5, wallBot - 40, PAL.slateMid, 11, 5);
-      px(ctx, x - 5, wallBot - 31, PAL.slateMid, 9, 4);
-      px(ctx, x - 5, wallBot - 22, PAL.slateMid, 10, 5);
-      px(ctx, x - 4, wallBot - 12, PAL.slateMid, 9, 4);
-      // Dried blood smudge & cracks at pony forehead height!
-      px(ctx, x - 6, wallBot - 20, PAL.bloodMid, 4, 6);
-      px(ctx, x - 5, wallBot - 19, PAL.bloodFresh, 2, 3);
+      pEllipse(ctx, x, wallBot + 1, 14, 3, 'rgba(11, 8, 9, 0.5)');
+      // Broken rubble mound at base
+      px(ctx, x - 12, wallBot - 5, PAL.ink, 24, 6);
+      px(ctx, x - 11, wallBot - 4, PAL.slateDark, 22, 4);
+      px(ctx, x - 9, wallBot - 6, PAL.slateMid, 6, 3);
+      px(ctx, x + 5, wallBot - 6, PAL.slateMid, 5, 3);
+      // Uneven stepped broken masonry pillar
+      px(ctx, x - 8, wallBot - 42, PAL.ink, 17, 42);
+      px(ctx, x - 7, wallBot - 41, PAL.slateDark, 15, 41);
+      px(ctx, x - 6, wallBot - 46, PAL.ink, 9, 6);
+      px(ctx, x - 5, wallBot - 45, PAL.slateMid, 7, 5);
+      // Ashlar stone blocks & mortar joints
+      px(ctx, x - 6, wallBot - 38, PAL.slateMid, 13, 5);
+      px(ctx, x - 6, wallBot - 30, PAL.slateMid, 10, 5);
+      px(ctx, x - 4, wallBot - 22, PAL.slateMid, 11, 5);
+      px(ctx, x - 6, wallBot - 14, PAL.slateMid, 12, 5);
+      // Diagonal structural crack & creeping crimson mycelium tendril
+      pLine(ctx, x + 4, wallBot - 38, x - 2, wallBot - 24, PAL.ink, 1);
+      pLine(ctx, x + 4, wallBot - 2, x + 1, wallBot - 16, PAL.bloodDark, 2);
+      // Dried blood smudge at pony forehead height!
+      px(ctx, x - 7, wallBot - 21, PAL.bloodMid, 5, 7);
+      px(ctx, x - 6, wallBot - 20, PAL.bloodFresh, 2, 4);
       break;
     }
     case 'flesh_arch': {
-      // Blasphemous/Carrion gothic stone arch choked in pulsing crimson tendrils
-      px(ctx, x - 24, y - 52, PAL.slateDark, 10, 52);
-      px(ctx, x + 14, y - 52, PAL.slateDark, 10, 52);
-      px(ctx, x - 24, y - 56, PAL.slateMid, 48, 10);
-      pLine(ctx, x - 18, y - 48, x + 16, y - 14, PAL.bloodDark, 3);
-      pLine(ctx, x + 18, y - 48, x - 14, y - 24, PAL.fleshMid, 2);
-      px(ctx, x - 4, y - 46, PAL.bloodMid, 8, 7);
+      // Blasphemous/Carrion gothic stone arch rooted solidly into Nest turf
+      pEllipse(ctx, x - 19, vergeY + 1, 9, 3, 'rgba(11, 8, 9, 0.45)');
+      pEllipse(ctx, x + 19, vergeY + 1, 9, 3, 'rgba(11, 8, 9, 0.45)');
+      px(ctx, x - 25, vergeY - 54, PAL.ink, 12, 55);
+      px(ctx, x - 24, vergeY - 53, PAL.slateDark, 10, 53);
+      px(ctx, x - 22, vergeY - 51, PAL.slateMid, 4, 48);
+      px(ctx, x + 13, vergeY - 54, PAL.ink, 12, 55);
+      px(ctx, x + 14, vergeY - 53, PAL.slateDark, 10, 53);
+      px(ctx, x + 16, vergeY - 51, PAL.slateMid, 4, 48);
+      px(ctx, x - 26, vergeY - 60, PAL.ink, 52, 11);
+      px(ctx, x - 25, vergeY - 59, PAL.slateMid, 50, 9);
+      pLine(ctx, x - 18, vergeY - 50, x + 16, vergeY - 14, PAL.bloodDark, 3);
+      pLine(ctx, x + 18, vergeY - 50, x - 14, vergeY - 24, PAL.fleshMid, 2);
+      px(ctx, x - 4, vergeY - 48, PAL.bloodMid, 8, 7);
       break;
     }
     case 'hanging_cocoon': {
+      // Pulsing flesh cocoon suspended from a real grounded gothic iron-and-bone gallows frame!
       const sway = Math.round(Math.sin(time * 2.2 + x) * 2);
-      px(ctx, x - 1, y - 52, PAL.bloodDark, 2, 24);
-      pEllipse(ctx, x + sway, y - 24, 6, 9, PAL.fleshDark);
-      pEllipse(ctx, x + sway, y - 24, 4, 6, PAL.fleshMid);
-      px(ctx, x + sway - 1, y - 26, PAL.bileLight, 2, 3);
+      pEllipse(ctx, x - 11, vergeY + 1, 8, 3, 'rgba(11, 8, 9, 0.45)');
+      // Vertical iron-and-stone post + cantilevered top gibbet beam
+      px(ctx, x - 13, vergeY - 56, PAL.ink, 6, 57);
+      px(ctx, x - 12, vergeY - 55, PAL.slateDark, 4, 55);
+      px(ctx, x - 13, vergeY - 56, PAL.ink, 21, 5);
+      px(ctx, x - 12, vergeY - 55, PAL.ironMid, 19, 3);
+      pLine(ctx, x - 9, vergeY - 44, x - 1, vergeY - 53, PAL.ironDark, 2);
+      // Wet crimson sinew cord hanging down from the gibbet beam
+      pLine(ctx, x + 2, vergeY - 53, x + 2 + sway, vergeY - 31, PAL.bloodDark, 2);
+      pEllipse(ctx, x + 2 + sway, vergeY - 24, 6, 9, PAL.ink);
+      pEllipse(ctx, x + 2 + sway, vergeY - 24, 5, 8, PAL.fleshDark);
+      pEllipse(ctx, x + 2 + sway, vergeY - 24, 3, 6, PAL.fleshMid);
+      px(ctx, x + 1 + sway, vergeY - 26, PAL.bileLight, 2, 3);
       break;
     }
     case 'bone_pile': {
-      pEllipse(ctx, x, y - 3, 12, 4, PAL.boneShadow);
-      px(ctx, x - 7, y - 6, PAL.bone, 5, 2);
-      px(ctx, x + 2, y - 7, PAL.bone, 4, 3);
-      px(ctx, x - 2, y - 5, PAL.bloodDark, 4, 2);
+      // Grounded ossuary heap with skulls & ribs anchored solidly on Nest ground (NEVER floating!)
+      pEllipse(ctx, x, vergeY + 2, 16, 4, 'rgba(11, 8, 9, 0.5)');
+      pEllipse(ctx, x, vergeY, 14, 5, PAL.bloodDry);
+      pEllipse(ctx, x, vergeY - 2, 11, 4, PAL.boneShadow);
+      pLine(ctx, x - 10, vergeY - 1, x + 8, vergeY - 6, PAL.bone, 2);
+      pLine(ctx, x - 6, vergeY - 7, x + 10, vergeY - 1, PAL.boneShadow, 2);
+      // Two readable bleached pixel skulls nestled atop the ossuary mound
+      px(ctx, x - 7, vergeY - 9, PAL.ink, 6, 5);
+      px(ctx, x - 6, vergeY - 8, PAL.bone, 4, 3);
+      px(ctx, x - 5, vergeY - 7, PAL.ink, 1, 1);
+      px(ctx, x - 3, vergeY - 7, PAL.ink, 1, 1);
+      px(ctx, x + 2, vergeY - 10, PAL.ink, 6, 6);
+      px(ctx, x + 3, vergeY - 9, PAL.bone, 4, 4);
+      px(ctx, x + 4, vergeY - 8, PAL.ink, 1, 1);
+      px(ctx, x + 6, vergeY - 8, PAL.ink, 1, 1);
+      px(ctx, x - 1, vergeY - 4, PAL.bloodDark, 4, 2);
       break;
     }
   }

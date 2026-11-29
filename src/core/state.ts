@@ -294,6 +294,28 @@ export function buildTowerOnNode(
 }
 
 function createInitialProps(rng: SeededRng, nestShift: number): BackgroundProp[] {
+  const isThreeWay = nestShift > 0;
+  const desertProps: BackgroundProp[] = isThreeWay
+    ? [
+        // Western Desert props (strictly >= 65px clear of Node 1340, Vein 1430, Relic 1560 & Ramp 1760!)
+        { kind: 'desert_spire', x: 1255, z: 0.12, variant: 0, shakeTimer: 0 },
+        { kind: 'desert_ribcage', x: 1495, z: 0.22, variant: 0, shakeTimer: 0 },
+        { kind: 'ruined_wagon', x: 1665, z: 0.24, variant: 0, shakeTimer: 0 },
+        // Eastern Desert props (strictly >= 65px clear of Crags 2610, Relic 2740, Vein 2880 & Node 2980!)
+        { kind: 'desert_ribcage', x: 2660, z: 0.24, variant: 1, shakeTimer: 0 },
+        { kind: 'ruined_wagon', x: 2810, z: 0.26, variant: 1, shakeTimer: 0 },
+        { kind: 'desert_spire', x: 3065, z: 0.12, variant: 1, shakeTimer: 0 },
+      ]
+    : [
+        // Classic 2-way Neutral Desert props (clear of all build nodes & mineral veins)
+        { kind: 'desert_spire', x: 1245, z: 0.12, variant: 0, shakeTimer: 0 },
+        { kind: 'ruined_wagon', x: 1485, z: 0.26, variant: 0, shakeTimer: 0 },
+        { kind: 'desert_ribcage', x: 1605, z: 0.22, variant: 0, shakeTimer: 0 },
+        { kind: 'desert_spire', x: 1855, z: 0.1, variant: 1, shakeTimer: 0 },
+        { kind: 'desert_ribcage', x: 2115, z: 0.28, variant: 1, shakeTimer: 0 },
+        { kind: 'ruined_wagon', x: 2375, z: 0.24, variant: 1, shakeTimer: 0 },
+      ];
+
   const props: BackgroundProp[] = [
     // Refugio living village props
     { kind: 'sanctuary_house', x: 325, z: 0.1, variant: 0, shakeTimer: 0 },
@@ -309,34 +331,20 @@ function createInitialProps(rng: SeededRng, nestShift: number): BackgroundProp[]
     { kind: 'lantern_post', x: 865, z: 0.25, variant: 0, shakeTimer: 0 },
     { kind: 'quarantine_sign', x: 1095, z: 0.28, variant: 0, shakeTimer: 0 },
 
-    // Neutral Desert props
-    { kind: 'desert_spire', x: 1245, z: 0.12, variant: 0, shakeTimer: 0 },
-    { kind: 'ruined_wagon', x: 1515, z: 0.26, variant: 0, shakeTimer: 0 },
-    { kind: 'desert_ribcage', x: 1620, z: 0.22, variant: 0, shakeTimer: 0 },
-    { kind: 'desert_spire', x: 1855, z: 0.1, variant: 1, shakeTimer: 0 },
-    { kind: 'desert_ribcage', x: 2125, z: 0.28, variant: 1, shakeTimer: 0 },
-    { kind: 'ruined_wagon', x: 2365, z: 0.24, variant: 1, shakeTimer: 0 },
+    ...desertProps,
 
     // Infected Biome gothic ruins & walls (shifted right on 4400px 3-way map so idle erratics bonk real walls!)
     { kind: 'flesh_arch', x: 2560 + nestShift, z: 0.16, variant: 0, shakeTimer: 0 },
     { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[0] + nestShift, z: 0.24, variant: 0, shakeTimer: 0 },
     { kind: 'hanging_cocoon', x: 2845 + nestShift, z: 0.2, variant: 0, shakeTimer: 0 },
     { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[1] + nestShift, z: 0.22, variant: 1, shakeTimer: 0 },
-    { kind: 'bone_pile', x: 3015 + nestShift, z: 0.35, variant: 0, shakeTimer: 0 },
-    { kind: 'flesh_arch', x: 3085 + nestShift, z: 0.14, variant: 1, shakeTimer: 0 },
+    { kind: 'bone_pile', x: 2980 + nestShift, z: 0.35, variant: 0, shakeTimer: 0 },
+    { kind: 'flesh_arch', x: 3095 + nestShift, z: 0.14, variant: 1, shakeTimer: 0 },
     { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[2] + nestShift, z: 0.25, variant: 0, shakeTimer: 0 },
-    { kind: 'hanging_cocoon', x: 3200 + nestShift, z: 0.18, variant: 1, shakeTimer: 0 },
+    { kind: 'hanging_cocoon', x: 3210 + nestShift, z: 0.18, variant: 1, shakeTimer: 0 },
     { kind: 'ruin_wall', x: NEST_BONK_WALL_XS[3] + nestShift, z: 0.24, variant: 1, shakeTimer: 0 },
-    { kind: 'bone_pile', x: 3315 + nestShift, z: 0.34, variant: 1, shakeTimer: 0 },
+    { kind: 'bone_pile', x: 3305 + nestShift, z: 0.34, variant: 1, shakeTimer: 0 },
   ];
-
-  if (nestShift > 0) {
-    props.push(
-      { kind: 'desert_ribcage', x: 2630, z: 0.24, variant: 0, shakeTimer: 0 },
-      { kind: 'ruined_wagon', x: 2890, z: 0.26, variant: 0, shakeTimer: 0 },
-      { kind: 'desert_spire', x: 3060, z: 0.12, variant: 1, shakeTimer: 0 },
-    );
-  }
 
   for (const p of props) {
     if (rng.chance(0.01)) p.variant = p.variant ^ 1;

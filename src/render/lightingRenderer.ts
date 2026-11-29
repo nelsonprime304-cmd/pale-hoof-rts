@@ -7,9 +7,8 @@ import {
   UNIT_SPECS,
   VIEW_H,
   VIEW_W,
-  zToScreenY,
 } from '../core/constants';
-import { getElevationOffsetY } from '../core/diplomacy';
+import { getElevationOffsetY, getEntityGroundY } from '../core/diplomacy';
 import { PAL } from '../core/palette';
 import type { WorldState } from '../core/types';
 import { BAYER_4X4 } from './pixelCanvas';
@@ -118,10 +117,9 @@ export class PixelLightingRenderer {
       if (!spec.lightRadius) continue;
       const sx = u.x - camX;
       if (sx < -spec.lightRadius || sx > viewW + spec.lightRadius) continue;
-      const elevY = getElevationOffsetY(u.elevation, u.x);
       lights.push({
         x: sx,
-        y: zToScreenY(u.z) - u.altitude - elevY - 14,
+        y: getEntityGroundY(u.z, u.elevation, u.x) - u.altitude - 14,
         r: spec.lightRadius,
         warmth: 1,
       });
@@ -142,10 +140,9 @@ export class PixelLightingRenderer {
       if (!c.incinerated || c.burnedTimer <= 0.2) continue;
       const sx = c.x - camX;
       if (sx < -50 || sx > viewW + 50) continue;
-      const elevY = getElevationOffsetY(c.elevation, c.x);
       lights.push({
         x: sx,
-        y: zToScreenY(c.z) - elevY - 6,
+        y: getEntityGroundY(c.z, c.elevation, c.x) - 6,
         r: 44 + flick,
         warmth: 1,
       });
