@@ -28,11 +28,11 @@
             <div class="stat-pill amber" title="Cristal Ámbar extraído por Zapadores en el Desierto Neutral">
               <span>ÁMBAR</span><b id="hud-h-secondary">0</b>
             </div>
-            <div class="stat-pill" title="Civiles vivos en el Refugio y refugiados en el Búnker Seguro">
+            <div class="stat-pill civs-pill" title="Civiles vivos en el Refugio y refugiados en el Búnker Seguro">
               <span>CIVILES</span><b id="hud-h-civs">12</b>
             </div>
             <div class="stat-pill" title="Población militar del Refugio">
-              <span>TROPAS</span><b id="hud-h-pop">0/28</b>
+              <span>TROPAS</span><b id="hud-h-pop">0/30</b>
             </div>
             <div class="stat-pill base-hp" title="Integridad del Bastión del Refugio">
               <span>BASTIÓN</span><b id="hud-h-base">3700</b>
@@ -60,7 +60,7 @@
               <span>NIDO</span><b id="hud-i-base">3700</b>
             </div>
             <div class="stat-pill" title="Tamaño de la horda infectada">
-              <span>HORDA</span><b id="hud-i-pop">0/34</b>
+              <span>HORDA</span><b id="hud-i-pop">0/42</b>
             </div>
             <div class="stat-pill spore" title="Esporas y cobertura de Micelio en el mapa">
               <span>ESPORAS</span><b id="hud-i-secondary">0</b>
@@ -83,7 +83,7 @@
               <span>ÉLITE</span><b id="hud-c-pop">0/9</b>
             </div>
             <div class="stat-pill base-hp" title="Integridad del Trono de la Aguja en la cima del Peñón">
-              <span>AGUJA</span><b id="hud-c-base">4600</b>
+              <span>AGUJA</span><b id="hud-c-base">4500</b>
             </div>
             <div id="hud-c-diplomacy" class="diplomacy-badge neutral" title="Relación dinámica entre los Remanentes de Canterlot y el Refugio">
               REFUGIO: NEUTRAL
@@ -139,7 +139,7 @@
       <!-- GOTHIC TITLE & SKIRMISH SETUP OVERLAY (over live panorama!) -->
       <section id="title-screen" class="overlay-screen">
         <div class="title-card">
-          <div class="title-crest">v0.3 · ROSTROS DE CENIZA · REGISTRO DE CUARENTENA</div>
+          <div class="title-crest">v0.3.1 · ROSTROS DE CENIZA · PULIDO TÁCTICO Y VISUAL</div>
           <h1>PALE HOOF</h1>
           <div class="title-sub">LAST QUARANTINE · TOWER VS TOWER RTS</div>
 
@@ -226,7 +226,7 @@
 
       <!-- FIELD MANUAL / BESTIARY MODAL -->
       <section id="manual-modal" class="overlay-screen hidden">
-        <div class="modal-card wide">
+        <div class="modal-card wide manual-card-shell">
           <div class="manual-header">
             <h2>GRIMORIO DE CUARENTENA · ROSTROS DE CENIZA</h2>
             <button id="btn-close-manual" class="bar-btn">CERRAR [✕]</button>
@@ -238,7 +238,7 @@
             <button class="choice-btn canterlot-choice" data-manual-tab="canterlot">⚜ CANTERLOT</button>
             <button class="choice-btn" data-manual-tab="towers">TORRES</button>
             <button class="choice-btn" data-manual-tab="controls">CONTROLES</button>
-            <button class="choice-btn" data-manual-tab="changelog">v0.3</button>
+            <button class="choice-btn" data-manual-tab="changelog">v0.3.1</button>
           </div>
           <div id="manual-body" class="manual-body"></div>
         </div>

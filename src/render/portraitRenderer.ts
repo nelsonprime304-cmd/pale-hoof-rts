@@ -354,6 +354,9 @@ function drawCharacterBust(s: CanvasRenderingContext2D, id: HeroPortraitId): voi
     }
 
     case 'luna': {
+      // Subtle pale lunar moonlight rim behind dark-slate bust so silhouette pops cleanly!
+      pEllipse(s, 17, 17, 13, 13, '#2b3344');
+      pEllipse(s, 17, 17, 11, 11, '#222836');
       drawBaseEquineBust(s, PAL.coatSlateDark, PAL.abyss);
       // Hammered dark-bronze nocturnal plate & obsidian cape
       px(s, 5, 26, PAL.abyss, 19, 8);
@@ -361,9 +364,9 @@ function drawCharacterBust(s: CanvasRenderingContext2D, id: HeroPortraitId): voi
       px(s, 14, 27, PAL.bone, 3, 3); // Crescent gorget clasp
       px(s, 15, 27, PAL.abyss, 2, 2);
       // Sweeping charcoal-and-silver mist mane (zero neon!)
-      px(s, 5, 10, '#1d222e', 8, 17);
-      px(s, 8, 8, PAL.ironMid, 6, 8);
-      px(s, 11, 9, '#1d222e', 10, 4);
+      px(s, 5, 10, '#232a3a', 8, 17);
+      px(s, 8, 8, PAL.ironLight, 6, 8);
+      px(s, 11, 9, '#232a3a', 10, 4);
       px(s, 7, 14, PAL.ironLight, 1, 1);
       px(s, 9, 19, PAL.boneShadow, 1, 1);
       px(s, 12, 11, PAL.bone, 1, 1);
@@ -407,7 +410,7 @@ function drawCharacterBust(s: CanvasRenderingContext2D, id: HeroPortraitId): voi
     }
 
     case 'pinkie_pie': {
-      drawBaseEquineBust(s, PAL.infCoatBruise, PAL.infCoatBruiseDark, true);
+      drawBaseEquineBust(s, PAL.infCoatBruise, PAL.infCoatBruiseDark, false);
       // Splattered dried-crimson collar & rib-like torn fur
       px(s, 8, 26, PAL.bloodDry, 14, 8);
       px(s, 12, 27, PAL.bloodMid, 6, 4);

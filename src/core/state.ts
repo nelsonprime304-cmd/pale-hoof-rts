@@ -259,6 +259,7 @@ export function spawnUnit(
     speechTimer: 0,
     slowTimer: 0,
     holdAnchorX: stance === 'hold' ? x : null,
+    holdAnchorElevation: stance === 'hold' ? elevation : undefined,
     lastAttackProgress: 0,
     facingLockTimer: 0,
     veteranRank: 0,
@@ -492,6 +493,7 @@ export function createInitialWorldState(options: {
       beamX: biomeRefugioEnd + 400,
       tickTimer: 0,
       autoTriggerTimer: 16,
+      invokedBy: null,
     },
 
     myceliumGrid,

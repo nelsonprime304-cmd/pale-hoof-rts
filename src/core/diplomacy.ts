@@ -81,8 +81,11 @@ export function getEntityGroundY(
     return Math.round(ROAD_TOP_Y + clampedZ * (ROAD_BOT_Y - ROAD_TOP_Y));
   }
   const t = Math.max(0, Math.min(1, (x - RAMP_FOOT_X) / Math.max(1, RAMP_TOP_X - RAMP_FOOT_X)));
-  const baseTop = ROAD_TOP_Y + 4 - t * MOUNTAIN_ELEVATION_PX;
-  const bandDepth = 22 - t * 2; // 22px across ramp mouth -> 20px solidly inside marble terrace (170..190)
+  // On the sloped ramp (0 < t < 1), push hooves cleanly down onto the carved stone treads (ry+10..ry+24)
+  // rather than perching on the back marble parapet rail (ry-2..ry+2)!
+  const rampDrop = t > 0 && t < 1 ? 6 : 2;
+  const baseTop = ROAD_TOP_Y + 4 + rampDrop - t * MOUNTAIN_ELEVATION_PX;
+  const bandDepth = t > 0 && t < 1 ? 14 : 18;
   return Math.round(baseTop + clampedZ * bandDepth);
 }
 

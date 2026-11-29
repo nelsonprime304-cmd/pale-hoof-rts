@@ -136,16 +136,17 @@ function updateDayNightCycle(state: WorldState, dt: number): void {
         '☾ MAREA DE PESADILLA: La Luna de Sangre excita a la Plaga en la oscuridad. ¡Enciendan los faros y purguen las sombras!',
         'horror',
       );
-      const hasPinkie = state.units.some((u) => u.kind === 'apex_pinkie' && u.hp > 0);
+      const usePinkie =
+        state.outbreakPhase < 2 || state.units.some((u) => u.kind === 'apex_pinkie' && u.hp > 0);
       enqueueDialogue(
         state,
         {
           id: `nightmare_tide_${state.lunarEventNightIndex}`,
-          speakerId: hasPinkie ? 'pinkie_pie' : 'fluttershy',
-          speakerName: hasPinkie ? 'Pinkie Pie' : 'Fluttershy',
-          speakerTitle: hasPinkie ? 'Heraldo de la Histeria' : 'Madre de la Polilla',
+          speakerId: usePinkie ? 'pinkie_pie' : 'fluttershy',
+          speakerName: usePinkie ? 'Pinkie Pie' : 'Fluttershy',
+          speakerTitle: usePinkie ? 'Heraldo de la Histeria' : 'Madre de la Polilla',
           speakerFaction: 'infected',
-          text: hasPinkie
+          text: usePinkie
             ? '¡Se apagó el sol, se apagó el sol! ¡Ahora nadie puede vernos cuando abrimos las puertas!'
             : 'La oscuridad es tan tibia... salgan del refugio, que las polillas ya cantan...',
           duration: 5.5,
@@ -232,10 +233,13 @@ function updateCelestiaEvent(state: WorldState, dt: number, rng: SeededRng): voi
     const beamRad = 155;
     addMyceliumAt(state, ev.beamX, -0.45, beamRad);
 
+    const invoker: PlayableFaction =
+      ev.invokedBy ?? (state.canterlotBase && state.canterlotBase.hp > 0 ? 'canterlot' : 'healthy');
     for (const u of state.units) {
       if (u.hp <= 0 || Math.abs(u.x - ev.beamX) > beamRad) continue;
-      if (u.faction === 'infected') {
-        damageUnit(state, u, 68, 24, 0, 'canterlot', rng, undefined, {
+      const isHostile = u.faction === 'infected' || areFactionsHostile(state, invoker, u.faction);
+      if (isHostile) {
+        damageUnit(state, u, u.faction === 'infected' ? 68 : 42, 24, 0, invoker, rng, undefined, {
           cauterize: true,
           isSplash: true,
         });
@@ -411,11 +415,13 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
     if (z.tickTimer <= 0) {
       z.tickTimer = 0.5;
       if (z.kind === 'incendiary_fire') {
-        addMyceliumAt(state, z.x, -0.08, z.radius);
+        if (z.elevation === 'valley') {
+          addMyceliumAt(state, z.x, -0.08, z.radius);
+        }
         for (const u of state.units) {
           if (
             areFactionsHostile(state, 'healthy', u.faction) &&
-            u.elevation === 'valley' &&
+            u.elevation === z.elevation &&
             u.hp > 0 &&
             Math.abs(u.x - z.x) <= z.radius &&
             u.altitude < 26
@@ -424,7 +430,7 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
           }
         }
         for (const c of state.corpses) {
-          if (!c.incinerated && c.elevation === 'valley' && Math.abs(c.x - z.x) <= z.radius) {
+          if (!c.incinerated && c.elevation === z.elevation && Math.abs(c.x - z.x) <= z.radius) {
             c.incinerated = true;
             c.burnedTimer = 2.0;
             state.stats.corpsesIncinerated += 1;
@@ -432,7 +438,7 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         }
       } else if (z.kind === 'miasma_cloud') {
         for (const u of state.units) {
-          if (u.hp <= 0 || u.elevation !== 'valley' || Math.abs(u.x - z.x) > z.radius) continue;
+          if (u.hp <= 0 || u.elevation !== z.elevation || Math.abs(u.x - z.x) > z.radius) continue;
           if (areFactionsHostile(state, 'infected', u.faction) && u.state !== 'mutating' && u.altitude < 36) {
             const cap = u.faction === 'canterlot' ? 28 : 100;
             u.viralLoad = Math.min(cap, u.viralLoad + 4.4 * getViralResistance(u));
@@ -442,7 +448,7 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         }
       } else if (z.kind === 'solar_ward') {
         for (const u of state.units) {
-          if (u.faction === 'healthy' && u.hp > 0 && Math.abs(u.x - z.x) <= z.radius) {
+          if (u.faction === 'healthy' && u.elevation === z.elevation && u.hp > 0 && Math.abs(u.x - z.x) <= z.radius) {
             u.viralLoad = Math.max(0, u.viralLoad - 9);
             u.morale = Math.min(100, u.morale + 6.5);
           }
@@ -686,9 +692,14 @@ function updateDesertEvents(state: WorldState, dt: number, rng: SeededRng): void
 function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): void {
   const phaseBonus = 1 + (state.outbreakPhase - 1) * 0.12;
 
-  const healthyAmberRate = 1.15 * phaseBonus;
-  state.healthyEco.secondaryRate = Number(healthyAmberRate.toFixed(1));
-  state.healthyEco.secondary += healthyAmberRate * dt;
+  if (state.healthyBase.hp > 0) {
+    const healthyAmberRate = 1.15 * phaseBonus;
+    state.healthyEco.secondaryRate = Number(healthyAmberRate.toFixed(1));
+    state.healthyEco.secondary += healthyAmberRate * dt;
+  } else {
+    state.healthyEco.primaryRate = 0;
+    state.healthyEco.secondaryRate = 0;
+  }
 
   const segCount = Math.max(1, state.myceliumGrid.length);
   let mycSum = 0;
@@ -726,15 +737,20 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
     }
   }
 
-  const extraMyc = Math.max(0, state.myceliumPercent - 20);
-  const threeWayPlagueMult = state.canterlotBase ? 1.42 : 1.0;
-  const infBiomassRate = (7.05 + (state.isNight ? 1.25 : 0)) * phaseBonus * threeWayPlagueMult;
-  const infSporeRate =
-    (1.42 + extraMyc * 0.028 + corruptedPower * 0.9) * phaseBonus * threeWayPlagueMult;
-  state.infectedEco.primaryRate = Number(infBiomassRate.toFixed(1));
-  state.infectedEco.secondaryRate = Number(infSporeRate.toFixed(1));
-  state.infectedEco.primary += infBiomassRate * dt;
-  state.infectedEco.secondary += infSporeRate * dt;
+  if (state.infectedBase.hp > 0) {
+    const extraMyc = Math.max(0, state.myceliumPercent - 20);
+    const threeWayPlagueMult = state.canterlotBase ? 1.56 : 1.12;
+    const infBiomassRate = (8.1 + (state.isNight ? 1.85 : 0)) * phaseBonus * threeWayPlagueMult;
+    const infSporeRate =
+      (1.75 + extraMyc * 0.03 + corruptedPower * 0.95) * phaseBonus * threeWayPlagueMult;
+    state.infectedEco.primaryRate = Number(infBiomassRate.toFixed(1));
+    state.infectedEco.secondaryRate = Number(infSporeRate.toFixed(1));
+    state.infectedEco.primary += infBiomassRate * dt;
+    state.infectedEco.secondary += infSporeRate * dt;
+  } else {
+    state.infectedEco.primaryRate = 0;
+    state.infectedEco.secondaryRate = 0;
+  }
 
   // Canterlot Inherited Royal Vault + Awakened Desert Relics Economy
   if (state.canterlotBase && state.canterlotBase.hp > 0) {

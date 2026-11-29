@@ -492,30 +492,30 @@ export function enqueueDialogue(
   msg: DialogueMessage,
   opts?: { forceImmediate?: boolean; dedupeKey?: string },
 ): boolean {
-  if (opts?.dedupeKey) {
-    if (state.triggeredDialogues.includes(opts.dedupeKey)) return false;
-    state.triggeredDialogues.push(opts.dedupeKey);
+  if (opts?.dedupeKey && state.triggeredDialogues.includes(opts.dedupeKey)) {
+    return false;
   }
 
+  let accepted = false;
   if (opts?.forceImmediate) {
     state.activeDialogue = { ...msg, remaining: msg.duration };
     state.stats.dialoguesHeard += 1;
     emitSound(state, 'dialogue_chime', state.worldWidth * 0.5, 0.72);
-    return true;
-  }
-
-  if (!state.activeDialogue) {
+    accepted = true;
+  } else if (!state.activeDialogue) {
     state.activeDialogue = { ...msg, remaining: msg.duration };
     state.stats.dialoguesHeard += 1;
     emitSound(state, 'dialogue_chime', state.worldWidth * 0.5, 0.65);
-    return true;
+    accepted = true;
+  } else if (state.dialogueQueue.length < 3) {
+    state.dialogueQueue.push(msg);
+    accepted = true;
   }
 
-  if (state.dialogueQueue.length < 3) {
-    state.dialogueQueue.push(msg);
-    return true;
+  if (accepted && opts?.dedupeKey) {
+    state.triggeredDialogues.push(opts.dedupeKey);
   }
-  return false;
+  return accepted;
 }
 
 export function dismissActiveDialogue(state: WorldState): void {
@@ -631,8 +631,10 @@ export function updateDialogueSystem(state: WorldState, dt: number): void {
     const unitB = heroes.find((u) => u.kind === spec.b);
     if (!unitA || !unitB) continue;
 
-    // Require close battlefield proximity (within 270px horizontally)
+    // Require close battlefield proximity AND compatible elevation (no chatting through 66px solid mountain rock!)
     if (Math.abs(unitA.x - unitB.x) > 270) continue;
+    const eitherFlying = Boolean(UNIT_SPECS[spec.a].isFlying || UNIT_SPECS[spec.b].isFlying);
+    if (unitA.elevation !== unitB.elevation && !eitherFlying) continue;
 
     const hostile = areFactionsHostile(state, unitA.faction, unitB.faction);
     if (spec.requireHostile && !hostile) continue;

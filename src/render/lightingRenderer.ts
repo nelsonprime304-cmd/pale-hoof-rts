@@ -77,10 +77,10 @@ export class PixelLightingRenderer {
     }
 
     if (HEALTHY_BASE_X - camX > -220 && HEALTHY_BASE_X - camX < viewW + 220) {
-      lights.push({ x: HEALTHY_BASE_X - camX, y: ROAD_TOP_Y - 46, r: 175 + flick, warmth: 1 });
+      lights.push({ x: HEALTHY_BASE_X - camX, y: ROAD_TOP_Y - 46, r: 185 + flick, warmth: 1 });
     }
-    if (state.infectedBase.x - camX > -140 && state.infectedBase.x - camX < viewW + 140) {
-      lights.push({ x: state.infectedBase.x - camX, y: ROAD_TOP_Y - 40, r: 62, warmth: 0 });
+    if (state.infectedBase.x - camX > -200 && state.infectedBase.x - camX < viewW + 200) {
+      lights.push({ x: state.infectedBase.x - camX, y: ROAD_TOP_Y - 44, r: 165 + flick, warmth: 0.35 });
     }
     if (
       state.canterlotBase &&
@@ -91,7 +91,7 @@ export class PixelLightingRenderer {
       lights.push({
         x: state.canterlotBase.x - camX,
         y: ROAD_TOP_Y - 56 - MOUNTAIN_ELEVATION_PX,
-        r: 205 + flick,
+        r: 210 + flick,
         warmth: 1,
       });
     }
@@ -106,8 +106,10 @@ export class PixelLightingRenderer {
       lights.push({
         x: sx,
         y: ROAD_TOP_Y - 32 - elevY,
-        r: spec.lightRadius + (node.tower.kind === 'pyre_beacon' || node.tower.kind === 'solar_obelisk' ? flick * 2 : 0),
-        warmth: node.tower.faction !== 'infected' ? 1 : 0,
+        r:
+          spec.lightRadius +
+          (node.tower.kind === 'pyre_beacon' || node.tower.kind === 'solar_obelisk' ? flick * 2 : 0),
+        warmth: node.tower.faction !== 'infected' ? 1 : 0.35,
       });
     }
 
@@ -121,16 +123,17 @@ export class PixelLightingRenderer {
         x: sx,
         y: getEntityGroundY(u.z, u.elevation, u.x) - u.altitude - 14,
         r: spec.lightRadius,
-        warmth: 1,
+        warmth: u.faction === 'infected' ? 0.35 : 1,
       });
     }
 
     for (const z of state.zoneEffects) {
       if (z.kind !== 'incendiary_fire' && z.kind !== 'solar_ward') continue;
       const sx = z.x - camX;
+      const elevY = getElevationOffsetY(z.elevation, z.x);
       lights.push({
         x: sx,
-        y: ROAD_TOP_Y - 12,
+        y: ROAD_TOP_Y - 12 - elevY,
         r: z.radius + 45,
         warmth: 1,
       });
@@ -141,7 +144,7 @@ export class PixelLightingRenderer {
       lights.push({
         x: bx,
         y: ROAD_TOP_Y - 40,
-        r: 285 + flick * 2,
+        r: 310 + flick * 2,
         warmth: 1,
       });
     }
@@ -162,12 +165,14 @@ export class PixelLightingRenderer {
     const lw = this.lw;
     const lh = this.lh;
     const sc = this.scale;
-    const baseDarkAlpha = state.darkness * 0.72;
+    // Exact active width in light-grid cells (fixes 50% shifted light pools at 2x zoom!)
+    const activeW = Math.min(lw, Math.ceil(viewW / sc));
+    const baseDarkAlpha = state.darkness * (state.celestiaEvent.active ? 0.28 : 0.58);
 
     for (let gy = 0; gy < lh; gy++) {
       const py = gy * sc + 2;
       const bRow = BAYER_4X4[gy & 3]!;
-      for (let gx = 0; gx < lw; gx++) {
+      for (let gx = 0; gx < activeW; gx++) {
         const pxX = gx * sc + 2;
         let illum = 0;
         let warm = 0;
@@ -196,12 +201,18 @@ export class PixelLightingRenderer {
           data[idx + 1] = 132;
           data[idx + 2] = 64;
           data[idx + 3] = Math.round(illum * 26 * state.darkness);
+        } else if (illum > 0.25 && warm > 0.2 && warm <= 0.5 && illum - bayer * 0.25 > 0.4) {
+          // Subtle desaturated blood-ochre bioluminescence in El Nido (ZERO neon!)
+          data[idx] = 148;
+          data[idx + 1] = 62;
+          data[idx + 2] = 48;
+          data[idx + 3] = Math.round(illum * 18 * state.darkness);
         } else if (shadowLevel > bayer * 0.22) {
           const quant = Math.round((Math.round(shadowLevel * 4) / 4) * 255);
-          data[idx] = 13;
-          data[idx + 1] = 8;
-          data[idx + 2] = 12;
-          data[idx + 3] = Math.min(200, quant);
+          data[idx] = 15;
+          data[idx + 1] = 10;
+          data[idx + 2] = 14;
+          data[idx + 3] = Math.min(168, quant);
         } else {
           data[idx + 3] = 0;
         }
@@ -210,7 +221,7 @@ export class PixelLightingRenderer {
 
     this.lctx.putImageData(this.imgData, 0, 0);
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.lightCanvas, 0, 0, lw, lh, 0, 0, viewW, VIEW_H);
+    ctx.drawImage(this.lightCanvas, 0, 0, activeW, lh, 0, 0, viewW, VIEW_H);
   }
 
   private renderWeather(

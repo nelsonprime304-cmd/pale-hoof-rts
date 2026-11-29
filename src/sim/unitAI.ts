@@ -13,6 +13,7 @@ import {
 import {
   areFactionsHostile,
   canEngageElevation,
+  getElevationOffsetY,
   getHostileBases,
   shiftCanterlotRefugioTrust,
 } from '../core/diplomacy';
@@ -204,13 +205,15 @@ function getEffectiveSpeed(state: WorldState, u: CombatUnit): number {
       spd *= 0.86;
     }
   } else if (u.faction === 'infected') {
-    if (state.isNight && !isLitAt(state, u.x)) spd *= 1.2;
-    if (state.lunarEvent === 'marea_pesadilla' && u.alerted) spd *= 1.09;
+    if (state.isNight && !isLitAt(state, u.x, u.elevation)) spd *= 1.2;
+    if (state.lunarEvent === 'marea_pesadilla' && u.alerted) spd *= 1.1;
     if (u.elevation === 'valley' && getMyceliumAt(state, u.x) > 0.25 && !spec.isFlying) spd *= 1.12;
     if (u.frenzyTimer > 0) spd *= 1.26;
   } else if (u.faction === 'canterlot') {
     if (u.kind === 'spire_commander' && (state.isNight || state.lunarEvent === 'vigilia_lunar')) {
-      spd *= 1.16;
+      spd *= 1.22;
+    } else if (state.lunarEvent === 'vigilia_lunar') {
+      spd *= 1.1;
     }
   }
   return spd;
@@ -224,16 +227,21 @@ function updateHealthyPonyAI(
 ): void {
   const spec = UNIT_SPECS[u.kind];
   const speed = getEffectiveSpeed(state, u);
-  const lit = isLitAt(state, u.x);
+  const lit = isLitAt(state, u.x, u.elevation);
 
-  // Active Hero Trait: Arcanista de la Corona passive Area Viral Purge pulse every ~3s
+  // Active Hero Trait: Zecora passive Area Viral Purge pulse every ~2.8s
   if (u.kind === 'hero_crown') {
     u.stateTimer -= dt;
     if (u.stateTimer <= 0) {
       u.stateTimer = 2.8;
       let purgedAny = false;
       for (const ally of state.units) {
-        if (ally.faction === 'healthy' && ally.hp > 0 && Math.abs(ally.x - u.x) <= 125) {
+        if (
+          ally.faction === 'healthy' &&
+          ally.elevation === u.elevation &&
+          ally.hp > 0 &&
+          Math.abs(ally.x - u.x) <= 125
+        ) {
           if (ally.viralLoad > 0 && ally.state !== 'mutating') {
             ally.viralLoad = Math.max(0, ally.viralLoad - 22);
             purgedAny = true;
@@ -268,7 +276,7 @@ function updateHealthyPonyAI(
   if (state.isNight && !lit && u.x > state.biomeRefugioEnd - 80) moraleDelta -= 1.3;
 
   for (const other of state.units) {
-    if (other.hp <= 0 || other.id === u.id) continue;
+    if (other.hp <= 0 || other.id === u.id || other.elevation !== u.elevation) continue;
     const d = Math.abs(other.x - u.x);
     if (other.faction === 'healthy') {
       const os = UNIT_SPECS[other.kind];
@@ -304,6 +312,7 @@ function updateHealthyPonyAI(
     }
     u.stance = 'hold';
     u.holdAnchorX = safeX;
+    u.holdAnchorElevation = 'valley';
   }
 
   if (u.kind === 'medic') {
@@ -337,9 +346,10 @@ function updateHealthyPonyAI(
   const effectiveSight = spec.sightRange * sightMod;
 
   const holdAnchor = u.stance === 'hold' && u.orderX === null ? (u.holdAnchorX ?? u.x) : null;
-  if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 115) {
+  const holdElev = u.holdAnchorElevation ?? u.elevation;
+  if (holdAnchor !== null && (Math.abs(u.x - holdAnchor) > 115 || u.elevation !== holdElev)) {
     u.state = 'moving';
-    moveUnitWithElevation(state, u, holdAnchor, u.elevation, speed, dt);
+    moveUnitWithElevation(state, u, holdAnchor, holdElev, speed, dt);
     maintainFlyingAltitude(u, dt, false);
     return;
   }
@@ -365,7 +375,17 @@ function updateHealthyPonyAI(
       const awayDir: 1 | -1 = enemy.x >= u.x ? -1 : 1;
       if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.22);
       u.vx = awayDir * speed * 0.85;
-      u.x += u.vx * dt;
+      const nextX = u.x + u.vx * dt;
+      if (u.elevation === 'mountain') {
+        if (nextX <= RAMP_FOOT_X) {
+          u.x = RAMP_FOOT_X - 4;
+          u.elevation = 'valley';
+        } else {
+          u.x = Math.min(MOUNTAIN_RIGHT_X - 20, nextX);
+        }
+      } else {
+        u.x = Math.max(HEALTHY_BASE_X + 40, Math.min(state.worldWidth - 120, nextX));
+      }
       return;
     }
 
@@ -380,7 +400,9 @@ function updateHealthyPonyAI(
       u.x,
       enemy.elevation,
       enemy.x,
-      Boolean(spec.isFlying) || spec.attackRange >= 85,
+      Boolean(spec.isFlying) ||
+        (u.elevation === 'mountain' && spec.attackRange >= 85) ||
+        (Boolean(spec.canHitAir) && enemy.altitude > 24),
     );
     if (dist <= spec.attackRange && canStrikeElev) {
       u.state = 'fighting';
@@ -391,7 +413,10 @@ function updateHealthyPonyAI(
       if (u.attackTimer <= 0) {
         performUnitAttack(state, u, enemy, rng);
       }
-    } else if (holdAnchor === null || Math.abs(enemy.x - holdAnchor) <= 115) {
+    } else if (
+      holdAnchor === null ||
+      (enemy.elevation === u.elevation && Math.abs(enemy.x - holdAnchor) <= 115)
+    ) {
       u.state = 'moving';
       moveUnitWithElevation(state, u, enemy.x, enemy.elevation, speed, dt);
       maintainFlyingAltitude(u, dt, false);
@@ -527,7 +552,12 @@ function updateCanterlotPonyAI(
       u.stateTimer = 3.2;
       let buffed = false;
       for (const ally of state.units) {
-        if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - u.x) <= 145) {
+        if (
+          ally.faction === 'canterlot' &&
+          ally.elevation === u.elevation &&
+          ally.hp > 0 &&
+          Math.abs(ally.x - u.x) <= 145
+        ) {
           if (ally.hp < ally.maxHp) {
             ally.hp = Math.min(ally.maxHp, ally.hp + 16);
             buffed = true;
@@ -556,12 +586,22 @@ function updateCanterlotPonyAI(
     if (u.stateTimer <= 0) {
       u.stateTimer = 3.6;
       for (const ally of state.units) {
-        if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - u.x) <= 130) {
+        if (
+          ally.faction === 'canterlot' &&
+          ally.elevation === u.elevation &&
+          ally.hp > 0 &&
+          Math.abs(ally.x - u.x) <= 130
+        ) {
           ally.hp = Math.min(ally.maxHp, ally.hp + 18);
         }
       }
       for (const node of state.buildNodes) {
-        if (node.tower && node.tower.faction === 'canterlot' && Math.abs(node.x - u.x) <= 165) {
+        if (
+          node.tower &&
+          node.tower.faction === 'canterlot' &&
+          node.tower.elevation === u.elevation &&
+          Math.abs(node.x - u.x) <= 165
+        ) {
           node.tower.hp = Math.min(node.tower.maxHp, node.tower.hp + 35);
         }
       }
@@ -574,7 +614,7 @@ function updateCanterlotPonyAI(
       let healedAny = false;
       let healedRefugio = false;
       for (const ally of state.units) {
-        if (ally.hp <= 0 || Math.abs(ally.x - u.x) > 155) continue;
+        if (ally.hp <= 0 || ally.elevation !== u.elevation || Math.abs(ally.x - u.x) > 155) continue;
         const friendlyRefugio =
           ally.faction === 'healthy' && !areFactionsHostile(state, 'canterlot', 'healthy');
         if (ally.faction === 'canterlot' || friendlyRefugio) {
@@ -611,7 +651,12 @@ function updateCanterlotPonyAI(
     if (u.stateTimer <= 0) {
       u.stateTimer = 2.8;
       for (const ally of state.units) {
-        if (ally.hp > 0 && !areFactionsHostile(state, 'canterlot', ally.faction) && Math.abs(ally.x - u.x) <= 135) {
+        if (
+          ally.hp > 0 &&
+          ally.elevation === u.elevation &&
+          !areFactionsHostile(state, 'canterlot', ally.faction) &&
+          Math.abs(ally.x - u.x) <= 135
+        ) {
           if (ally.state !== 'mutating' && ally.viralLoad > 0) {
             ally.viralLoad = Math.max(0, ally.viralLoad - 16);
           }
@@ -641,6 +686,7 @@ function updateCanterlotPonyAI(
     }
     u.stance = 'hold';
     u.holdAnchorX = homeX;
+    u.holdAnchorElevation = 'mountain';
   }
 
   if (u.kind === 'reliquary_keeper') {
@@ -649,9 +695,10 @@ function updateCanterlotPonyAI(
   }
 
   const holdAnchor = u.stance === 'hold' && u.orderX === null ? (u.holdAnchorX ?? u.x) : null;
-  if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 125) {
+  const holdElev = u.holdAnchorElevation ?? u.elevation;
+  if (holdAnchor !== null && (Math.abs(u.x - holdAnchor) > 125 || u.elevation !== holdElev)) {
     u.state = 'moving';
-    moveUnitWithElevation(state, u, holdAnchor, u.elevation, speed, dt);
+    moveUnitWithElevation(state, u, holdAnchor, holdElev, speed, dt);
     maintainFlyingAltitude(u, dt, false);
     return;
   }
@@ -678,7 +725,7 @@ function updateCanterlotPonyAI(
       const awayDir: 1 | -1 = enemy.x >= u.x ? -1 : 1;
       if (dist > 4) setUnitFacingSmooth(u, enemy.x >= u.x ? 1 : -1, 0.22);
       u.vx = awayDir * speed * 0.85;
-      u.x += u.vx * dt;
+      u.x = Math.max(120, Math.min(state.worldWidth - 120, u.x + u.vx * dt));
       return;
     }
 
@@ -693,7 +740,9 @@ function updateCanterlotPonyAI(
       u.x,
       enemy.elevation,
       enemy.x,
-      Boolean(spec.isFlying) || spec.attackRange >= 85,
+      Boolean(spec.isFlying) ||
+        (u.elevation === 'mountain' && spec.attackRange >= 85) ||
+        (Boolean(spec.canHitAir) && enemy.altitude > 24),
     );
     if (dist <= spec.attackRange && canStrikeElev) {
       u.state = 'fighting';
@@ -1326,7 +1375,12 @@ function updateInfectedPonyAI(
       });
       applyMoraleDeltaNear(state, u.x, 185, 'healthy', -8);
       for (const ally of state.units) {
-        if (ally.faction === 'infected' && ally.hp > 0 && Math.abs(ally.x - u.x) < 140) {
+        if (
+          ally.faction === 'infected' &&
+          ally.elevation === u.elevation &&
+          ally.hp > 0 &&
+          Math.abs(ally.x - u.x) < 140
+        ) {
           ally.frenzyTimer = Math.max(ally.frenzyTimer, 2.2);
           ally.alerted = true;
         }
@@ -1352,7 +1406,9 @@ function updateInfectedPonyAI(
       u.x,
       enemy.elevation,
       enemy.x,
-      Boolean(spec.isFlying) || spec.attackRange >= 85,
+      Boolean(spec.isFlying) ||
+        (u.elevation === 'mountain' && spec.attackRange >= 85) ||
+        (Boolean(spec.canHitAir) && enemy.altitude > 24),
     );
     if (dist <= spec.attackRange && canStrikeElev) {
       u.state = u.frenzyTimer > 0 ? 'frenzy' : 'fighting';
@@ -1607,8 +1663,10 @@ function runAerialDiveAttack(
   const spec = UNIT_SPECS[u.kind];
   const dist = Math.abs(enemy.x - u.x);
 
-  // Flyers align elevation layer smoothly with their dive target
-  u.elevation = enemy.elevation;
+  // Flyers align elevation layer only when actually over the plateau (never floating off eastern cliff!)
+  const overPlateau =
+    Boolean(state.canterlotBase) && u.x >= RAMP_FOOT_X + 10 && u.x <= MOUNTAIN_RIGHT_X - 18;
+  u.elevation = enemy.elevation === 'mountain' && overPlateau ? 'mountain' : 'valley';
 
   if (u.diveState === 'recovering') {
     u.state = 'moving';
@@ -1681,15 +1739,23 @@ function performUnitAttack(
       : attacker.faction === 'canterlot' && state.lunarEvent === 'vigilia_lunar'
         ? 0.88
         : 1.0;
-  const lunaDamageMult = attacker.kind === 'spire_commander' && isLunarNight ? 1.18 : 1.0;
+  const lunaDamageMult =
+    attacker.kind === 'spire_commander' && isLunarNight
+      ? 1.18
+      : attacker.faction === 'canterlot' && state.lunarEvent === 'vigilia_lunar'
+        ? 1.1
+        : 1.0;
 
   const hasteMult = attacker.hasteTimer > 0 ? 0.8 : 1.0;
   attacker.attackTimer =
     spec.attackCooldown * packMult * hasteMult * lunaSpeedMult * (attacker.frenzyTimer > 0 ? 0.78 : 1.0);
 
   if (spec.attackRange >= 85) {
+    const elevDelta =
+      getElevationOffsetY(attacker.elevation, attacker.x) - getElevationOffsetY(target.elevation, target.x);
+    const startY = Math.max(10, attacker.altitude + 14 + elevDelta);
     const dx = target.x - attacker.x;
-    const dy = target.altitude + 12 - (attacker.altitude + 14);
+    const dy = target.altitude + 12 - startY;
     const dist = Math.max(1, Math.hypot(dx, dy));
     const isGoldLance =
       attacker.kind === 'vault_marksman' ||
@@ -1705,7 +1771,7 @@ function performUnitAttack(
       faction: attacker.faction,
       kind: isGoldLance ? 'gold_lance' : isBeam ? 'beam' : isBile ? 'bile' : 'bolt',
       x: attacker.x + attacker.facing * 10,
-      y: attacker.altitude + 14,
+      y: startY,
       z: attacker.z,
       elevation: target.elevation,
       vx: (dx / dist) * projSpeed,
@@ -1855,24 +1921,39 @@ function engageEnemyTower(
   const spec = UNIT_SPECS[u.kind];
   const vetMult = getVeteranDamageMult(u);
   const siegeMult = u.kind === 'marble_sentinel' ? 1.6 : 1.0;
+  const isLunarNight = state.isNight || state.lunarEvent === 'vigilia_lunar';
+  const lunaSpeedMult =
+    u.kind === 'spire_commander' && isLunarNight
+      ? 0.78
+      : u.faction === 'canterlot' && state.lunarEvent === 'vigilia_lunar'
+        ? 0.88
+        : 1.0;
+  const lunaDamageMult =
+    u.kind === 'spire_commander' && isLunarNight
+      ? 1.18
+      : u.faction === 'canterlot' && state.lunarEvent === 'vigilia_lunar'
+        ? 1.1
+        : 1.0;
   const dist = Math.abs(tower.x - u.x);
   u.facing = tower.x >= u.x ? 1 : -1;
-  const canStrikeElev = canEngageElevation(
-    u.elevation,
-    u.x,
-    tower.elevation,
-    tower.x,
-    Boolean(spec.isFlying) || spec.attackRange >= 85,
-  );
+  const canCrossElev = Boolean(spec.isFlying) || (u.elevation === 'mountain' && spec.attackRange >= 85);
+  const canStrikeElev = canEngageElevation(u.elevation, u.x, tower.elevation, tower.x, canCrossElev);
   if (dist <= spec.attackRange + 16 && canStrikeElev) {
     u.state = 'fighting';
     u.vx = 0;
     if (spec.isFlying && spec.attackRange < 60) {
-      u.elevation = tower.elevation;
+      const overPlateau =
+        Boolean(state.canterlotBase) && u.x >= RAMP_FOOT_X + 10 && u.x <= MOUNTAIN_RIGHT_X - 18;
+      u.elevation = tower.elevation === 'mountain' && overPlateau ? 'mountain' : 'valley';
       u.altitude = Math.max(22, u.altitude - 65 * dt);
     }
     if (u.attackTimer <= 0) {
-      u.attackTimer = spec.attackCooldown * (u.hasteTimer > 0 ? 0.8 : 1.0);
+      u.attackTimer =
+        spec.attackCooldown *
+        (u.hasteTimer > 0 ? 0.8 : 1.0) *
+        lunaSpeedMult *
+        (u.frenzyTimer > 0 ? 0.78 : 1.0);
+      const dmg = spec.attackDamage * vetMult * siegeMult * lunaDamageMult;
       if (spec.attackRange >= 85) {
         const isGoldLance =
           u.kind === 'vault_marksman' ||
@@ -1881,7 +1962,9 @@ function engageEnemyTower(
           u.kind === 'hero_twilight';
         const isBeam = u.kind === 'purifier' || u.kind === 'hero_crown';
         const isBile = u.faction === 'infected';
-        const startY = u.altitude + 14;
+        const elevDelta =
+          getElevationOffsetY(u.elevation, u.x) - getElevationOffsetY(tower.elevation, tower.x);
+        const startY = Math.max(10, u.altitude + 14 + elevDelta);
         const dx = tower.x - u.x;
         const dy = 24 - startY;
         const dLen = Math.max(1, Math.hypot(dx, dy));
@@ -1899,7 +1982,7 @@ function engageEnemyTower(
           targetX: tower.x,
           targetY: 24,
           targetId: null,
-          damage: spec.attackDamage * vetMult * siegeMult,
+          damage: dmg,
           armorPen: spec.armorPen,
           viralInflict: 0,
           splashRadius: 0,
@@ -1916,7 +1999,7 @@ function engageEnemyTower(
           attackerId: u.id,
         });
       } else {
-        damageTower(state, tower, spec.attackDamage * vetMult * siegeMult, spec.armorPen, rng);
+        damageTower(state, tower, dmg, spec.armorPen, rng);
         spawnCombatVfx(state, {
           kind: u.faction === 'infected' ? 'claw' : 'slash',
           x: tower.x - u.facing * 8,
@@ -1964,24 +2047,39 @@ function engageEnemyBase(
   const spec = UNIT_SPECS[u.kind];
   const vetMult = getVeteranDamageMult(u);
   const siegeMult = u.kind === 'marble_sentinel' ? 1.6 : 1.0;
+  const isLunarNight = state.isNight || state.lunarEvent === 'vigilia_lunar';
+  const lunaSpeedMult =
+    u.kind === 'spire_commander' && isLunarNight
+      ? 0.78
+      : u.faction === 'canterlot' && state.lunarEvent === 'vigilia_lunar'
+        ? 0.88
+        : 1.0;
+  const lunaDamageMult =
+    u.kind === 'spire_commander' && isLunarNight
+      ? 1.18
+      : u.faction === 'canterlot' && state.lunarEvent === 'vigilia_lunar'
+        ? 1.1
+        : 1.0;
   const dist = Math.abs(enemyBase.x - u.x);
   u.facing = enemyBase.x >= u.x ? 1 : -1;
-  const canStrikeElev = canEngageElevation(
-    u.elevation,
-    u.x,
-    enemyBase.elevation,
-    enemyBase.x,
-    Boolean(spec.isFlying) || spec.attackRange >= 85,
-  );
+  const canCrossElev = Boolean(spec.isFlying) || (u.elevation === 'mountain' && spec.attackRange >= 85);
+  const canStrikeElev = canEngageElevation(u.elevation, u.x, enemyBase.elevation, enemyBase.x, canCrossElev);
   if (dist <= spec.attackRange + 36 && canStrikeElev) {
     u.state = 'fighting';
     u.vx = 0;
     if (spec.isFlying && spec.attackRange < 60) {
-      u.elevation = enemyBase.elevation;
+      const overPlateau =
+        Boolean(state.canterlotBase) && u.x >= RAMP_FOOT_X + 10 && u.x <= MOUNTAIN_RIGHT_X - 18;
+      u.elevation = enemyBase.elevation === 'mountain' && overPlateau ? 'mountain' : 'valley';
       u.altitude = Math.max(28, u.altitude - 65 * dt);
     }
     if (u.attackTimer <= 0) {
-      u.attackTimer = spec.attackCooldown * (u.hasteTimer > 0 ? 0.8 : 1.0);
+      u.attackTimer =
+        spec.attackCooldown *
+        (u.hasteTimer > 0 ? 0.8 : 1.0) *
+        lunaSpeedMult *
+        (u.frenzyTimer > 0 ? 0.78 : 1.0);
+      const dmg = spec.attackDamage * vetMult * siegeMult * lunaDamageMult;
       if (spec.attackRange >= 85) {
         const isGoldLance =
           u.kind === 'vault_marksman' ||
@@ -1990,7 +2088,9 @@ function engageEnemyBase(
           u.kind === 'hero_twilight';
         const isBeam = u.kind === 'purifier' || u.kind === 'hero_crown';
         const isBile = u.faction === 'infected';
-        const startY = u.altitude + 14;
+        const elevDelta =
+          getElevationOffsetY(u.elevation, u.x) - getElevationOffsetY(enemyBase.elevation, enemyBase.x);
+        const startY = Math.max(10, u.altitude + 14 + elevDelta);
         const dx = enemyBase.x - u.x;
         const dy = 36 - startY;
         const dLen = Math.max(1, Math.hypot(dx, dy));
@@ -2008,7 +2108,7 @@ function engageEnemyBase(
           targetX: enemyBase.x,
           targetY: 36,
           targetId: null,
-          damage: spec.attackDamage * vetMult * siegeMult,
+          damage: dmg,
           armorPen: spec.armorPen,
           viralInflict: 0,
           splashRadius: 0,
@@ -2031,7 +2131,7 @@ function engageEnemyBase(
           0.55,
         );
       } else {
-        damageBase(state, enemyBase, spec.attackDamage * vetMult * siegeMult, rng);
+        damageBase(state, enemyBase, dmg, rng);
         spawnCombatVfx(state, {
           kind: u.faction === 'infected' ? 'claw' : 'slash',
           x: enemyBase.x - u.facing * 24,
@@ -2088,7 +2188,8 @@ function acquireBestEnemyTarget(
   sight: number,
 ): { unit: CombatUnit | null; tower: TowerStructure | null; base: MainBase | null } {
   const spec = UNIT_SPECS[u.kind];
-  const isRangedOrAir = Boolean(spec.isFlying) || spec.attackRange >= 85;
+  // Only flyers OR high-ground Mountain ranged units may fire across elevations — NEVER valley troops shooting up through cliff rock!
+  const canFireCrossElev = Boolean(spec.isFlying) || (u.elevation === 'mountain' && spec.attackRange >= 85);
 
   if (u.orderTargetId !== null) {
     const forced = state.units.find(
@@ -2108,7 +2209,7 @@ function acquireBestEnemyTarget(
   for (const node of state.buildNodes) {
     if (!node.tower || node.tower.hp <= 0) continue;
     if (!areFactionsHostile(state, u.faction, node.tower.faction)) continue;
-    if (!canEngageElevation(u.elevation, u.x, node.tower.elevation, node.x, isRangedOrAir)) continue;
+    if (!canEngageElevation(u.elevation, u.x, node.tower.elevation, node.x, canFireCrossElev)) continue;
     const d = Math.abs(node.x - u.x);
     if (d < bestTowerDist) {
       bestTowerDist = d;
@@ -2132,7 +2233,7 @@ function acquireBestEnemyTarget(
         u.x,
         e.elevation,
         e.x,
-        Boolean(spec.isFlying) || (u.elevation === 'mountain' && spec.attackRange >= 85),
+        canFireCrossElev || (Boolean(spec.canHitAir) && e.altitude > 24),
       )
     ) {
       continue;
@@ -2174,7 +2275,7 @@ function acquireBestEnemyTarget(
   if (bestTower) return { unit: null, tower: bestTower, base: null };
 
   for (const enemyBase of getHostileBases(state, u.faction)) {
-    if (!canEngageElevation(u.elevation, u.x, enemyBase.elevation, enemyBase.x, isRangedOrAir)) {
+    if (!canEngageElevation(u.elevation, u.x, enemyBase.elevation, enemyBase.x, canFireCrossElev)) {
       continue;
     }
     if (Math.abs(enemyBase.x - u.x) <= sight + 55) {
@@ -2208,7 +2309,7 @@ function moveUnitTowardX(u: CombatUnit, targetX: number, speed: number, dt: numb
 /**
  * 2.5D Single-Ramp Mountain Pathing:
  * - On Classic 2-way map (no Canterlot base), moves directly in valley.
- * - Flying units soar freely between valley and mountain.
+ * - Flying units soar freely between valley and mountain (strictly adopting 'mountain' only while over the stone deck!).
  * - Ground units changing elevation MUST route through the SINGLE stone entrance ramp at RAMP_FOOT_X!
  */
 export function moveUnitWithElevation(
@@ -2228,9 +2329,10 @@ export function moveUnitWithElevation(
   const spec = UNIT_SPECS[u.kind];
   if (spec.isFlying) {
     moveUnitTowardX(u, targetX, speed, dt);
-    if (targetElev === 'mountain' && u.x >= MOUNTAIN_LEFT_X - 40 && u.x <= MOUNTAIN_RIGHT_X + 40) {
+    const overPlateau = u.x >= RAMP_FOOT_X + 10 && u.x <= MOUNTAIN_RIGHT_X - 18;
+    if (targetElev === 'mountain' && overPlateau) {
       u.elevation = 'mountain';
-    } else if (targetElev === 'valley') {
+    } else if (targetElev === 'valley' || !overPlateau) {
       u.elevation = 'valley';
     }
     return;

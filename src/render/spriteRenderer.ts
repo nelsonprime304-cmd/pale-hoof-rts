@@ -56,11 +56,7 @@ export class PixelSpriteEngine {
     const frame = Math.floor(u.animTime * (u.state === 'frenzy' ? 12 : moving ? 9 : 4)) % 6;
     const swing = moving ? Math.sin((frame / 6) * Math.PI * 2) : 0;
 
-    // Ground shadow
-    const shadowScale = Math.max(0.45, 1 - u.altitude / 120);
-    dest.fillStyle = 'rgba(11, 8, 9, 0.42)';
-    const shW = Math.round((isApex ? 28 : u.faction === 'canterlot' ? 20 : 16) * shadowScale);
-    dest.fillRect(Math.round(screenX - shW / 2), Math.round(groundY - 2), shW, 4);
+    // Elliptical ground shadow is rendered by GameRenderer before drawCombatUnit (prevents double-shadow overlap!)
 
     if (u.kind === 'apex_chimera') {
       this.drawChimeraBoss(s, cx, footY, frame, u);
@@ -792,9 +788,7 @@ export class PixelSpriteEngine {
     const eating = civ.state === 'eating';
     const bodyY = footY - 10;
 
-    // Ground shadow
-    dest.fillStyle = 'rgba(11, 8, 9, 0.35)';
-    dest.fillRect(Math.round(screenX - 7), Math.round(groundY - 2), 14, 3);
+    // Elliptical ground shadow is rendered by GameRenderer (prevents double-shadow overlap!)
 
     // Tail
     pLine(s, cx - 6, bodyY, cx - 10, bodyY + 4, civ.maneColor, 2);
@@ -860,17 +854,14 @@ export class PixelSpriteEngine {
     screenX: number,
     groundY: number,
   ): void {
-    const sw = 42;
-    const sh = 32;
+    const sw = 44;
+    const sh = 38;
     const s = this.sctx;
     s.clearRect(0, 0, this.scratch.width, this.scratch.height);
-    const cx = 21;
-    const by = 27;
+    const cx = 22;
+    const by = 33;
 
-    // Ground shadow scales softly with altitude for soaring vultures
-    const shadowHalfW = f.kind === 'carrion_vulture' ? Math.max(4, Math.round(9 - f.altitude * 0.045)) : 6;
-    dest.fillStyle = f.altitude > 20 ? 'rgba(11, 8, 9, 0.22)' : 'rgba(11, 8, 9, 0.36)';
-    dest.fillRect(Math.round(screenX - shadowHalfW), Math.round(groundY - 2), shadowHalfW * 2, 3);
+    // Elliptical ground shadow is rendered by GameRenderer before drawFauna
 
     const moving = Math.abs(f.vx) > 2;
 
@@ -1078,8 +1069,8 @@ export class PixelSpriteEngine {
       }
     }
 
-    const sw = isBoss || isBloater ? 54 : 42;
-    const sh = isBoss || isBloater ? 34 : 28;
+    const sw = isBoss || isBloater ? 62 : 48;
+    const sh = isBoss || isBloater ? 36 : 30;
     const s = this.sctx;
     s.clearRect(0, 0, this.scratch.width, this.scratch.height);
 

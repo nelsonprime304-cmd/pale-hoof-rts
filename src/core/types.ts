@@ -265,6 +265,7 @@ export interface CombatUnit {
   speechTimer: number;
   slowTimer: number;
   holdAnchorX: number | null;
+  holdAnchorElevation?: ElevationLayer;
   lastAttackProgress: number;
   facingLockTimer: number;
   veteranRank: 0 | 1 | 2 | 3;
@@ -508,6 +509,7 @@ export interface ActiveZoneEffect {
   life: number;
   maxLife: number;
   tickTimer: number;
+  elevation?: ElevationLayer;
   spawnedCount?: number;
   scorched?: boolean;
 }
@@ -583,6 +585,7 @@ export interface CelestiaEventState {
   beamX: number;
   tickTimer: number;
   autoTriggerTimer: number;
+  invokedBy: PlayableFaction | null;
 }
 
 export interface SoundEvent {

@@ -8,8 +8,10 @@ import {
   INFECTED_TOWER_ORDER,
   INFECTED_UNIT_ORDER,
   MOUNTAIN_BASE_X,
-  MOUNTAIN_LEFT_X,
+  MOUNTAIN_ELEVATION_PX,
   MOUNTAIN_RIGHT_X,
+  RAMP_FOOT_X,
+  RAMP_TOP_X,
   ROAD_TOP_Y,
   UNIT_SPECS,
   VIEW_H,
@@ -25,8 +27,9 @@ import type {
   PlayableFaction,
   WorldState,
 } from '../core/types';
-import type { DragBoxState } from '../render/renderer';
+import { type DragBoxState, getZoom2xSrcY } from '../render/renderer';
 import {
+  canTriggerAbility,
   constructTower,
   issueRightClickOrder,
   selectUnitsInRect,
@@ -44,6 +47,7 @@ export interface InputCallbacks {
   getEdgeAlerts: () => readonly { x: number; y: number; w: number; h: number; targetWorldX: number }[];
   isInGame: () => boolean;
   onUnlockAudio: () => void;
+  onCloseManualIfOpen: () => boolean;
   onTogglePauseMenu: () => void;
   onHudDirty: () => void;
 }
@@ -51,7 +55,7 @@ export interface InputCallbacks {
 /**
  * Complete PC + Mobile RTS Input Controller:
  * - WASD / Arrows / Middle-Drag / Minimap click-drag / Touch drag camera panning
- * - Crisp 1x / 2x Zoom via Z or Mouse Wheel
+ * - Crisp 1x / 2x Zoom via Z or Mouse Wheel (100% synced with GameRenderer vertical crop)
  * - Left-click inspect (units, civilians, fauna, build nodes, veins, bases — elevation-aware!) & Box Selection
  * - Right-click / long-press contextual Move / Focus-Fire / Pheromone orders (valley & elevated mountain)
  * - Space Tactical Pause, 1..9 Unit Hotkeys, Q/W/E Abilities, R Hero Skill, T Celestia Judgment, F1/F2/F3/F4 Jumps, X Purge
@@ -86,6 +90,22 @@ export class InputController {
     this.bindEvents();
   }
 
+  public resetTransientInput(): void {
+    this.keys.clear();
+    this.touchOrderMode = false;
+    this.middleDragging = false;
+    this.minimapDragging = false;
+    this.lmbDown = false;
+    this.dragBox.active = false;
+    this.touchActive = false;
+    this.touchMoved = false;
+    this.longPressFired = false;
+    if (this.longPressTimer !== null) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+  }
+
   private clientToInternal(clientX: number, clientY: number): { ix: number; iy: number; worldX: number } {
     const rect = this.canvas.getBoundingClientRect();
     const nx = (clientX - rect.left) / Math.max(1, rect.width);
@@ -97,20 +117,33 @@ export class InputController {
       const iy = ny * VIEW_H;
       return { ix, iy, worldX: cam.x + ix };
     } else {
-      // Matches 2x zoom crop in GameRenderer (srcW = VIEW_W/2, srcH = VIEW_H/2, srcY = 128)
+      // Exact match to GameRenderer 2x zoom dynamic summit/valley vertical crop!
+      const srcY = getZoom2xSrcY(this.cb.getState(), cam.x);
       const ix = nx * (VIEW_W / 2);
-      const iy = 128 + ny * (VIEW_H / 2);
+      const iy = srcY + ny * (VIEW_H / 2);
       return { ix, iy, worldX: cam.x + ix };
     }
   }
 
   private bindEvents(): void {
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.middleDragging = false;
+      this.minimapDragging = false;
+      this.lmbDown = false;
+      this.dragBox.active = false;
+    });
+
     window.addEventListener('keydown', (e) => {
       this.cb.onUnlockAudio();
+      const code = e.code;
+
+      if (code === 'Escape' && this.cb.onCloseManualIfOpen()) {
+        return;
+      }
       if (!this.cb.isInGame()) return;
 
       const state = this.cb.getState();
-      const code = e.code;
 
       if (code === 'Escape') {
         if (state.targetingAbility) {
@@ -183,28 +216,33 @@ export class InputController {
       const faction = state.playerFaction;
       if (!faction) return;
 
-      // Digit hotkeys: construct/restore tower if a Build Node is selected; otherwise train units (1..9)
+      // Digit hotkeys: construct/restore tower ONLY if an empty buildable Node is selected; otherwise fall through to train units (1..9)
       if (code.startsWith('Digit')) {
         const num = Number(code.replace('Digit', ''));
         if (state.selectedNodeId !== null) {
-          if (faction === 'canterlot') {
-            if (num === 1) {
-              const node = state.buildNodes.find((n) => n.id === state.selectedNodeId);
-              if (node && !node.tower && node.legacyKind) {
-                constructTower(state, faction, node.id, node.legacyKind);
+          const node = state.buildNodes.find((n) => n.id === state.selectedNodeId);
+          if (node && !node.tower) {
+            if (faction === 'canterlot' && node.legacyKind && num === 1) {
+              constructTower(state, faction, node.id, node.legacyKind);
+              this.cb.onHudDirty();
+              return;
+            }
+            if (
+              faction !== 'canterlot' &&
+              node.elevation === 'valley' &&
+              !node.isDesertRelic &&
+              !node.legacyKind &&
+              num >= 1 &&
+              num <= 5
+            ) {
+              const tOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
+              const tKind = tOrder[num - 1];
+              if (tKind) {
+                constructTower(state, faction, state.selectedNodeId, tKind);
                 this.cb.onHudDirty();
               }
+              return;
             }
-            return;
-          }
-          if (num >= 1 && num <= 5) {
-            const tOrder = faction === 'healthy' ? HEALTHY_TOWER_ORDER : INFECTED_TOWER_ORDER;
-            const tKind = tOrder[num - 1];
-            if (tKind) {
-              constructTower(state, faction, state.selectedNodeId, tKind);
-              this.cb.onHudDirty();
-            }
-            return;
           }
         }
         if (num >= 1 && num <= 9) {
@@ -238,7 +276,13 @@ export class InputController {
         const abId = list[idx]!;
         const spec = ABILITY_SPECS[abId];
         if (spec.needsTargetX) {
-          state.targetingAbility = state.targetingAbility === abId ? null : abId;
+          if (state.targetingAbility === abId) {
+            state.targetingAbility = null;
+          } else if (canTriggerAbility(state, faction, abId).ok) {
+            state.targetingAbility = abId;
+          } else {
+            state.targetingAbility = null;
+          }
         } else {
           triggerAbility(state, faction, abId, this.hoverWorldX, this.cb.getRng());
         }
@@ -310,10 +354,11 @@ export class InputController {
         return;
       }
 
-      // Left-click: deploy targeted ability OR start selection / box drag
+      // Left-click: deploy targeted ability (elevation-aware!) OR start selection / box drag
       if (e.button === 0) {
         if (state.targetingAbility && state.playerFaction) {
-          triggerAbility(state, state.playerFaction, state.targetingAbility, pos.worldX, this.cb.getRng());
+          const targetElev = this.detectClickElevation(state, pos.worldX, pos.iy);
+          triggerAbility(state, state.playerFaction, state.targetingAbility, pos.worldX, this.cb.getRng(), targetElev);
           this.cb.onHudDirty();
           return;
         }
@@ -465,8 +510,10 @@ export class InputController {
         if (this.longPressTimer !== null) window.clearTimeout(this.longPressTimer);
         this.longPressTimer = window.setTimeout(() => {
           if (!this.touchActive || this.touchMoved) return;
-          this.longPressFired = true;
           const curState = this.cb.getState();
+          // Never issue a move/pheromone order when the player is holding to aim an ability!
+          if (curState.targetingAbility) return;
+          this.longPressFired = true;
           if (curState.playerFaction) {
             const enemy = this.findHostileUnitAt(curState, pos.worldX, pos.iy, curState.playerFaction);
             const elev = enemy ? enemy.elevation : this.detectClickElevation(curState, pos.worldX, pos.iy);
@@ -550,7 +597,8 @@ export class InputController {
         this.hoverWorldX = pos.worldX;
 
         if (state.targetingAbility && state.playerFaction) {
-          triggerAbility(state, state.playerFaction, state.targetingAbility, pos.worldX, this.cb.getRng());
+          const targetElev = this.detectClickElevation(state, pos.worldX, pos.iy);
+          triggerAbility(state, state.playerFaction, state.targetingAbility, pos.worldX, this.cb.getRng(), targetElev);
           this.cb.onHudDirty();
           return;
         }
@@ -578,12 +626,18 @@ export class InputController {
   }
 
   private detectClickElevation(state: WorldState, worldX: number, iy: number): ElevationLayer {
-    if (
-      state.canterlotBase &&
-      worldX >= MOUNTAIN_LEFT_X - 24 &&
-      worldX <= MOUNTAIN_RIGHT_X + 24 &&
-      iy < ROAD_TOP_Y - 14
-    ) {
+    if (!state.canterlotBase) return 'valley';
+    // Ascending stone ramp polygon (RAMP_FOOT_X -> RAMP_TOP_X): follow actual slope surface
+    if (worldX >= RAMP_FOOT_X - 8 && worldX <= RAMP_TOP_X) {
+      const t = Math.max(0, Math.min(1, (worldX - RAMP_FOOT_X) / Math.max(1, RAMP_TOP_X - RAMP_FOOT_X)));
+      const rampSurfaceY = ROAD_TOP_Y - t * MOUNTAIN_ELEVATION_PX;
+      if (iy <= rampSurfaceY + 14) {
+        return 'mountain';
+      }
+      return 'valley';
+    }
+    // Elevated Summit Plateau (RAMP_TOP_X -> MOUNTAIN_RIGHT_X): iy <= 198 hits Summit/Aguja; iy > 198 hits Valley road underneath!
+    if (worldX > RAMP_TOP_X && worldX <= MOUNTAIN_RIGHT_X + 18 && iy <= 198) {
       return 'mountain';
     }
     return 'valley';

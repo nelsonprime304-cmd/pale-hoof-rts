@@ -87,9 +87,13 @@ export function renderSkyAndParallax(
     }
   }
 
-  const celestialX = Math.round(((state.dayTime * 1.4) % 1) * (viewW + 80) - 40);
-  const celestialArc = Math.sin(((state.dayTime * 2) % 1) * Math.PI);
-  const celestialY = Math.round(115 - celestialArc * 78);
+  const celPhase = state.isNight
+    ? (((state.dayTime - 0.56 + 1) % 1) / 0.48)
+    : Math.max(0, Math.min(1, (state.dayTime - 0.04) / 0.52));
+  const clampedCel = Math.max(0, Math.min(1, celPhase));
+  const celestialX = Math.round(clampedCel * (viewW + 40) - 20);
+  const celestialArc = Math.sin(clampedCel * Math.PI);
+  const celestialY = Math.round(118 - celestialArc * 78);
   if (state.isNight) {
     if (state.lunarEvent === 'vigilia_lunar') {
       // Luna's Vigil: solemn antique-silver lunar eclipse halo & crescent rim (ZERO neon!)
@@ -672,7 +676,7 @@ function drawCanterlotMainBase(
     ctx.fillRect(sx - 40, y - 134, 80, 134);
   }
 
-  drawStructureHpBar(ctx, sx, y - 158, 70, base.hp, base.maxHp, PAL.goldBright);
+  drawStructureHpBar(ctx, sx, y - 140, 70, base.hp, base.maxHp, PAL.goldBright);
 }
 
 function drawDesertCaravan(

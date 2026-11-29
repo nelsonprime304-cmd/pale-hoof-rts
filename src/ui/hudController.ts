@@ -36,6 +36,7 @@ import {
   changeCanterlotDiplomacy,
   constructTower,
   getActiveFactionHero,
+  getFactionEco,
   getFactionPop,
   getHeroSkillSpec,
   razeTower,
@@ -98,6 +99,7 @@ export class HudController {
   private deckPointerDown = false;
   private lastToastEntryId = 0;
   private toastTimeout: number | null = null;
+  private pausedByManual = false;
 
   constructor(private cb: HudCallbacks) {
     this.bindStaticButtons();
@@ -118,6 +120,7 @@ export class HudController {
     if (this.toastTimeout !== null) window.clearTimeout(this.toastTimeout);
     this.toastTimeout = window.setTimeout(() => {
       el.classList.add('hidden');
+      this.toastTimeout = null;
     }, 3400);
   }
 
@@ -172,8 +175,7 @@ export class HudController {
       this.el('title-screen').classList.add('hidden');
       this.el('game-hud').classList.remove('hidden');
       this.el('victory-modal').classList.add('hidden');
-      this.lastToastEntryId = 0;
-      this.resetDialogueBanner();
+      this.resetMatchUi();
       this.cb.onStartMatch({
         mode: this.setupMode,
         scenario: this.setupScenario,
@@ -184,7 +186,7 @@ export class HudController {
     });
 
     this.el('btn-title-manual').addEventListener('click', () => {
-      this.el('manual-modal').classList.remove('hidden');
+      this.openManualModal(false);
     });
 
     // Critical Viral Alert quick-jump pill (instant Quarantine Triage on PC & mobile!)
@@ -224,7 +226,7 @@ export class HudController {
       this.forceRefresh();
     });
     this.el('btn-hud-manual').addEventListener('click', () => {
-      this.el('manual-modal').classList.remove('hidden');
+      this.openManualModal(true);
     });
     this.el('btn-hud-pause').addEventListener('click', () => {
       this.togglePauseModal();
@@ -261,8 +263,7 @@ export class HudController {
     this.el('btn-restart').addEventListener('click', () => {
       this.togglePauseModal(false);
       this.el('victory-modal').classList.add('hidden');
-      this.lastToastEntryId = 0;
-      this.resetDialogueBanner();
+      this.resetMatchUi();
       this.cb.onStartMatch({
         mode: this.setupMode,
         scenario: this.setupScenario,
@@ -276,7 +277,7 @@ export class HudController {
       this.el('victory-modal').classList.add('hidden');
       this.el('game-hud').classList.add('hidden');
       this.el('title-screen').classList.remove('hidden');
-      this.resetDialogueBanner();
+      this.resetMatchUi();
       this.cb.onReturnTitle();
     });
 
@@ -305,7 +306,7 @@ export class HudController {
       });
     });
     this.el('btn-close-manual').addEventListener('click', () => {
-      this.el('manual-modal').classList.add('hidden');
+      this.closeManualModal();
     });
     this.el('btn-dismiss-dialogue').addEventListener('click', () => {
       dismissActiveDialogue(this.cb.getState());
@@ -316,8 +317,7 @@ export class HudController {
     // Victory screen buttons
     this.el('btn-victory-rematch').addEventListener('click', () => {
       this.el('victory-modal').classList.add('hidden');
-      this.lastToastEntryId = 0;
-      this.resetDialogueBanner();
+      this.resetMatchUi();
       this.cb.onStartMatch({
         mode: this.setupMode,
         scenario: this.setupScenario,
@@ -330,14 +330,51 @@ export class HudController {
       this.el('victory-modal').classList.add('hidden');
       this.el('game-hud').classList.add('hidden');
       this.el('title-screen').classList.remove('hidden');
-      this.resetDialogueBanner();
+      this.resetMatchUi();
       this.cb.onReturnTitle();
     });
   }
 
-  private resetDialogueBanner(): void {
+  private resetMatchUi(): void {
     this.lastDialogueId = null;
+    this.lastToastEntryId = 0;
+    this.pausedByManual = false;
     this.el('dialogue-banner').classList.add('hidden');
+    this.el('manual-modal').classList.add('hidden');
+    if (this.toastTimeout !== null) {
+      window.clearTimeout(this.toastTimeout);
+      this.toastTimeout = null;
+    }
+    this.el('hud-toast').classList.add('hidden');
+  }
+
+  private openManualModal(inGameContext: boolean): void {
+    this.el('manual-modal').classList.remove('hidden');
+    if (inGameContext) {
+      const state = this.cb.getState();
+      if (!state.paused) {
+        state.paused = true;
+        this.pausedByManual = true;
+      }
+    }
+  }
+
+  private closeManualModal(): void {
+    this.el('manual-modal').classList.add('hidden');
+    if (this.pausedByManual) {
+      this.pausedByManual = false;
+      if (this.el('pause-modal').classList.contains('hidden')) {
+        this.cb.getState().paused = false;
+      }
+    }
+  }
+
+  public closeManualIfOpen(): boolean {
+    if (!this.el('manual-modal').classList.contains('hidden')) {
+      this.closeManualModal();
+      return true;
+    }
+    return false;
   }
 
   public togglePauseModal(force?: boolean): void {
@@ -346,6 +383,7 @@ export class HudController {
     const show = force !== undefined ? force : modal.classList.contains('hidden');
     modal.classList.toggle('hidden', !show);
     state.paused = show;
+    if (!show) this.pausedByManual = false;
   }
 
   private renderSetupSelection(): void {
@@ -510,10 +548,21 @@ export class HudController {
 
     // Exact affordability & lock bitmask so deck only rebuilds when a button state actually changes!
     let deckMask = '';
+    const hasSelectedMiner =
+      faction !== null &&
+      state.units.some((u) => u.faction === faction && u.selected && u.hp > 0 && UNIT_SPECS[u.kind].canMine);
     if (faction) {
       if (inspectedNode) {
         if (inspectedNode.tower) {
-          deckMask = `t:${inspectedNode.tower.kind}:${inspectedNode.tower.level}:${Math.floor(inspectedNode.tower.hp / 25)}`;
+          const t = inspectedNode.tower;
+          const spec = TOWER_SPECS[t.kind];
+          const eco = getFactionEco(state, faction);
+          const upP = Math.round(spec.costPrimary * 0.8);
+          const upS = Math.round(spec.costSecondary * 0.8 + 18);
+          const repCost = faction === 'canterlot' ? 30 : 25;
+          const canUp = t.faction === faction && t.level < 2 && eco.primary >= upP && eco.secondary >= upS ? 1 : 0;
+          const canRep = t.faction === faction && t.hp < t.maxHp && eco.primary >= repCost ? 1 : 0;
+          deckMask = `t:${t.kind}:${t.level}:${Math.floor(t.hp / 25)}:${canUp}:${canRep}`;
         } else if (faction === 'canterlot') {
           deckMask = inspectedNode.legacyKind
             ? `legacy:${inspectedNode.legacyKind}:${canConstructTower(state, faction, inspectedNode.id, inspectedNode.legacyKind).ok ? '1' : '0'}`
@@ -546,6 +595,7 @@ export class HudController {
       state.mode,
       state.outbreakPhase,
       selectedCount,
+      hasSelectedMiner ? 1 : 0,
       state.selectedNodeId ?? 'none',
       deckMask,
       state.targetingAbility ?? 'none',
@@ -661,6 +711,8 @@ export class HudController {
 
     const pSym = faction === 'canterlot' ? 'Oro' : faction === 'healthy' ? 'Sum' : 'Bio';
     const sSym = faction === 'canterlot' ? 'Éter' : faction === 'healthy' ? 'Ámb' : 'Esp';
+    const pShort = faction === 'canterlot' ? 'O' : faction === 'healthy' ? 'S' : 'B';
+    const sShort = faction === 'canterlot' ? 'É' : faction === 'healthy' ? 'Á' : 'E';
     const canterlotCls = faction === 'canterlot' ? 'canterlot-btn' : '';
 
     const unitButtons = unitOrder
@@ -670,11 +722,11 @@ export class HudController {
         const locked = state.outbreakPhase < spec.unlockPhase;
         const costTxt =
           spec.costSecondary > 0
-            ? `${spec.costPrimary}${pSym} · ${spec.costSecondary}${sSym}`
-            : `${spec.costPrimary}${pSym}`;
+            ? `${spec.costPrimary}${pShort}·${spec.costSecondary}${sShort}`
+            : `${spec.costPrimary} ${pSym}`;
         return `
           <button class="cmd-btn ${canterlotCls} ${spec.isHero ? 'hero-btn' : ''} ${!check.ok ? 'disabled' : ''}"
-            data-train="${kind}" title="${spec.name}${spec.heroTitle ? ` (${spec.heroTitle})` : ''}: ${spec.role}${check.reason ? ` (${check.reason})` : ''}">
+            data-train="${kind}" title="${spec.name}${spec.heroTitle ? ` (${spec.heroTitle})` : ''}: ${spec.role} (${spec.costPrimary} ${pSym}${spec.costSecondary > 0 ? ` · ${spec.costSecondary} ${sSym}` : ''})${check.reason ? ` — ${check.reason}` : ''}">
             <span class="hk">[${spec.hotkey}]</span>
             <span class="lbl">${spec.isHero ? '★ ' : ''}${spec.shortName}</span>
             <span class="cost">${locked ? `FASE ${spec.unlockPhase}` : costTxt}</span>
@@ -693,7 +745,7 @@ export class HudController {
             data-ability="${abId}" title="${spec.name}: ${spec.description}">
             <span class="hk">[${spec.hotkey}]</span>
             <span class="lbl">${spec.shortName}</span>
-            <span class="cost">${cd > 0 ? `${cd}s` : `${spec.costPrimary}${pSym}${spec.costSecondary ? `·${spec.costSecondary}${sSym}` : ''}`}</span>
+            <span class="cost">${cd > 0 ? `${cd}s` : `${spec.costPrimary} ${pSym}${spec.costSecondary ? ` · ${spec.costSecondary} ${sSym}` : ''}`}</span>
           </button>`;
       })
       .join('');
@@ -724,15 +776,19 @@ export class HudController {
          </button>`
       : '';
 
-    const selectedCount = state.units.filter((u) => u.faction === faction && u.selected && u.hp > 0).length;
+    const selectedUnits = state.units.filter((u) => u.faction === faction && u.selected && u.hp > 0);
+    const selectedCount = selectedUnits.length;
+    const hasMinerSelected = selectedUnits.some((u) => UNIT_SPECS[u.kind].canMine);
     const orderActive = this.cb.isTouchOrderMode();
     const dip = state.diplomacy.canterlotRefugioStance;
     const dipControls =
       faction === 'canterlot'
-        ? `<span class="dip-label">Refugio:</span>
-           <button class="mini-btn dip-btn ${dip === 'neutral' ? 'active-neutral' : ''}" data-dip="neutral" title="Postura Neutral con el Refugio">Neutral</button>
-           <button class="mini-btn dip-btn ${dip === 'truce' ? 'active-truce' : ''}" data-dip="truce" title="Declarar Tregua protectora con el Refugio">Tregua</button>
-           <button class="mini-btn dip-btn ${dip === 'hostile' ? 'active-hostile' : ''}" data-dip="hostile" title="Declarar Purga Hostil contra el Refugio">Hostil</button>`
+        ? `<div class="dip-group">
+             <span class="dip-label">Refugio:</span>
+             <button class="mini-btn dip-btn ${dip === 'neutral' ? 'active-neutral' : ''}" data-dip="neutral" title="Postura Neutral con el Refugio">Neutral</button>
+             <button class="mini-btn dip-btn ${dip === 'truce' ? 'active-truce' : ''}" data-dip="truce" title="Declarar Tregua protectora con el Refugio">Tregua</button>
+             <button class="mini-btn dip-btn ${dip === 'hostile' ? 'active-hostile' : ''}" data-dip="hostile" title="Declarar Purga Hostil contra el Refugio">Hostil</button>
+           </div>`
         : '';
 
     const stanceRow =
@@ -742,6 +798,7 @@ export class HudController {
             <button class="mini-btn" data-stance="advance">Avanzar</button>
             <button class="mini-btn" data-stance="hold">Mantener</button>
             <button class="mini-btn" data-stance="retreat">Retirada</button>
+            ${hasMinerSelected ? `<button class="mini-btn" data-stance="harvest" title="Reanudar extracción automática de Ámbar">⛏ Recolectar</button>` : ''}
             <button class="mini-btn ${orderActive ? 'active' : ''}" id="btn-touch-order">${orderActive ? 'TOCA DESTINO...' : 'Mover / Atacar'}</button>
             ${dipControls}
           </div>`
@@ -835,7 +892,7 @@ export class HudController {
     });
     deck.querySelectorAll<HTMLButtonElement>('[data-stance]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        setSelectedStance(state, faction, btn.dataset.stance as 'advance' | 'hold' | 'retreat');
+        setSelectedStance(state, faction, btn.dataset.stance as 'advance' | 'hold' | 'retreat' | 'harvest');
         this.forceRefresh();
       });
     });
@@ -854,9 +911,12 @@ export class HudController {
       const t = node.tower;
       const spec = TOWER_SPECS[t.kind];
       const own = t.faction === faction;
+      const eco = getFactionEco(state, faction);
       const upCostP = Math.round(spec.costPrimary * 0.8);
       const upCostS = Math.round(spec.costSecondary * 0.8 + 18);
       const repairCost = faction === 'canterlot' ? 30 : 25;
+      const canUpgrade = own && t.level < 2 && eco.primary >= upCostP && eco.secondary >= upCostS;
+      const canRepair = own && t.hp < t.maxHp && eco.primary >= repairCost;
       const lockedLegacy = faction === 'canterlot' && node.elevation === 'mountain';
 
       deck.innerHTML = `
@@ -870,13 +930,13 @@ export class HudController {
             ${
               own
                 ? `
-                <button class="cmd-btn ${faction === 'canterlot' ? 'canterlot-btn' : ''} ${t.level >= 2 ? 'disabled' : ''}" id="btn-node-upgrade">
+                <button class="cmd-btn ${faction === 'canterlot' ? 'canterlot-btn' : ''} ${!canUpgrade ? 'disabled' : ''}" id="btn-node-upgrade">
                   <span class="lbl">${t.level >= 2 ? 'NIVEL MÁX' : faction === 'canterlot' ? 'SOBRECARGA II' : 'MEJORAR NV.II'}</span>
-                  <span class="cost">${upCostP}${pSym} · ${upCostS}${sSym}</span>
+                  <span class="cost">${upCostP} ${pSym} · ${upCostS} ${sSym}</span>
                 </button>
-                <button class="cmd-btn ${faction === 'canterlot' ? 'canterlot-btn' : ''} ${t.hp >= t.maxHp ? 'disabled' : ''}" id="btn-node-repair">
+                <button class="cmd-btn ${faction === 'canterlot' ? 'canterlot-btn' : ''} ${!canRepair ? 'disabled' : ''}" id="btn-node-repair">
                   <span class="lbl">REPARAR</span>
-                  <span class="cost">${repairCost}${pSym}</span>
+                  <span class="cost">${repairCost} ${pSym}</span>
                 </button>
                 ${
                   lockedLegacy
@@ -932,7 +992,7 @@ export class HudController {
               <button class="cmd-btn canterlot-btn ${!check.ok ? 'disabled' : ''}" data-build="${node.legacyKind}">
                 <span class="hk">[1]</span>
                 <span class="lbl">${actionVerb}</span>
-                <span class="cost">${spec.costPrimary}${pSym} · ${spec.costSecondary}${sSym}</span>
+                <span class="cost">${spec.costPrimary} ${pSym} · ${spec.costSecondary} ${sSym}</span>
               </button>
             </div>
           </div>
@@ -996,7 +1056,7 @@ export class HudController {
             title="${spec.name}: ${spec.description}${check.reason ? ` (${check.reason})` : ''}">
             <span class="hk">[${spec.hotkey}]</span>
             <span class="lbl">${spec.shortName}</span>
-            <span class="cost">${spec.costPrimary}${pSym} · ${spec.costSecondary}${sSym}</span>
+            <span class="cost">${spec.costPrimary} ${pSym} · ${spec.costSecondary} ${sSym}</span>
           </button>`;
       })
       .join('');
@@ -1073,7 +1133,7 @@ export class HudController {
                    <div class="bar-row ${viralClass}"><span>VIRUS</span><div class="bar viral"><i style="width:${Math.round(u.viralLoad)}%"></i></div><b>${Math.round(u.viralLoad)}%</b></div>`
                 : u.faction === 'canterlot'
                   ? `<div class="bar-row"><span>MÁSCARA</span><b>${u.kind === 'marble_sentinel' ? 'INMUNE (MÁRMOL)' : `FILTRO 88% · VIRUS ${Math.round(u.viralLoad)}%`}</b></div>
-                     ${u.hasteTimer > 0 ? `<div class="bar-row"><span>PRISA</span><b>✦ +30% VEL (${Math.ceil(u.hasteTimer)}s)</b></div>` : ''}`
+                     ${u.hasteTimer > 0 ? `<div class="bar-row"><span>PRISA</span><b>✦ +14% VEL · +25% ATQ (${Math.ceil(u.hasteTimer)}s)</b></div>` : ''}`
                   : `<div class="bar-row"><span>ALERTA</span><b>${u.alerted ? (u.frenzyTimer > 0 ? '¡FRENESÍ!' : 'DEPREDADOR') : 'INOFENSIVO (NIDO)'}</b></div>`
             }
           </div>
@@ -1323,13 +1383,14 @@ export class HudController {
     } else if (this.manualTab === 'changelog') {
       body.innerHTML = `
         <div class="controls-doc">
-          <div><strong>★ v0.3 · ROSTROS DE CENIZA (Elenco Canónico, Retratos Crudos, Diálogos y Eventos):</strong></div>
-          <div><strong>⚔ 10 Héroes Canónicos Jugables con Sprites y Técnicas <code>[R]</code> Propias:</strong> <em>Applejack</em>, <em>Rainbow Dash</em> y <em>Zecora</em> (Refugio) · <em>Shining Armor</em>, <em>Princesa Cadance</em>, <em>Twilight Sparkle</em> y <em>Princesa Luna</em> (Canterlot) · <em>Fluttershy (Madre Polilla)</em>, <em>Pinkie Pie (Heraldo Histérico)</em> y <em>Rarity (Tejedora de Cristal Corrupto)</em> (La Plaga).</div>
-          <div><strong>🖼 Retratos Pixel Art Crudos (36×36 HD):</strong> Vendas ensangrentadas, cicatrices, gafas rajadas, aros de bronce, yelmos quebrados, velos de peste dorados y rostros fracturados por cristal — visibles en diálogos, Inspector y el nuevo Grimorio de Héroes.</div>
-          <div><strong>💬 Diálogos Trágicos en Batalla:</strong> Más de 20 encuentros reactivos al cruzarse ex-amigas (que incluso cambian según si Canterlot y el Refugio están en Tregua o en guerra) y últimas palabras al caer un héroe.</div>
-          <div><strong>☾ Eventos Nocturnos de Luna y ☀ Despertar de Celestia (<code>[T] Juicio Solar</code>):</strong> Cada noche alterna entre <em>Vigilia Lunar</em> (eclipse plateado que potencia a Luna y Canterlot) y <em>Marea de Pesadilla</em>; en Fase IV o asedio crítico, <strong>Princesa Celestia</strong> rasga el cielo con un pilar solar dorado antiguo que barre y purga el valle entero.</div>
+          <div><strong>★ v0.3.1 · GRAN PULIDO TÁCTICO Y VISUAL (Auditoría de Juego Real & Capturas PC/Móvil):</strong></div>
+          <div><strong>⚖ Balance 2/3 Bandos e IA de Héroes:</strong> Reequilibrio completo de la Plaga y sus refuerzos de Defensa del Nido (fin al barrido del Refugio en clásico 2 bandos); las 3 IAs reservan recursos y cupo para desplegar los 10 héroes canónicos en partida.</div>
+          <div><strong>⛰ Integridad 2.5D del Peñón:</strong> Sellado total de disparos fantasma a través de la roca desde el valle, cadáveres y sangre anclados al valle sin flotar en acantilados, rampa con pezuñas firmes sobre los peldaños y habilidades <code>[W]/[E]</code> sensibles a altura.</div>
+          <div><strong>🕯 Iluminación Nocturna, Zoom 2× y Arte:</strong> Corrección del desfase de luz al 50% en Zoom 2× y encuadre dinámico de La Aguja, bioluminiscencia ocre-sangre sutil en El Nido nocturno, eliminación de sombras rectangulares dobles, sol/luna continuos y retratos pulidos de Luna y Pinkie Pie.</div>
+          <div><strong>📱 Pulido Móvil y Controles:</strong> Restaurado el contador de <strong>ÁMBAR</strong> en móvil horizontal, controles góticos carmesí en el Menú de Pausa (cero azul de navegador), pestañas del Grimorio limpias, postura <code>⛏ Recolectar</code> para Zapadores y pausa automática al leer el Grimorio.</div>
           <hr style="border:0;border-top:1px solid #352a28;margin:4px 0;" />
-          <div><strong>v0.2.1 · PULIDO PICTÓRICO:</strong> Auditoría visual panorámica completa: élites firmemente apoyados sobre las losas del Peñón con sombras de contacto, cielo Bayer sin líneas de cremallera, transiciones suaves de bioma y props anclados.</div>
+          <div><strong>v0.3 · ROSTROS DE CENIZA:</strong> 10 Héroes Canónicos Jugables con sprites y técnicas <code>[R]</code> propias, retratos pixel art 36×36 HD, más de 20 diálogos trágicos reactivos, eventos nocturnos de Luna y <em>Juicio Solar</em> de Princesa Celestia (<code>[T]</code>).</div>
+          <div><strong>v0.2.1 · PULIDO PICTÓRICO:</strong> Auditoría visual panorámica completa: élites apoyados sobre las losas del Peñón, cielo Bayer sin líneas de cremallera y props anclados.</div>
           <div><strong>v0.2 · LA AGUJA SELLADA:</strong> 3.ª facción de Canterlot, montaña elevada 2.5D con rampa única, infraestructura heredada, diplomacia viva y ecología repobladora de escorpiones/fauna.</div>
           <div><strong>v0.1 · CENIZA Y HIERRO:</strong> Veteranía individual (★–★★★), técnicas <code>[R]</code>, Caravanas de Canterlot, Afloramientos de Ámbar ×2 y Torres Nivel II.</div>
         </div>`;

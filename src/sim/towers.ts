@@ -1,5 +1,10 @@
 import { TOWER_SPECS } from '../core/constants';
-import { areFactionsHostile, canEngageElevation, getHostileBases } from '../core/diplomacy';
+import {
+  areFactionsHostile,
+  canEngageElevation,
+  getElevationOffsetY,
+  getHostileBases,
+} from '../core/diplomacy';
 import { PAL } from '../core/palette';
 import { SeededRng } from '../core/rng';
 import { emitSound, spawnUnit } from '../core/state';
@@ -54,7 +59,7 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
         t.auraTimer = 0.75;
         for (const u of state.units) {
           if (u.hp <= 0 || u.faction !== t.faction) continue;
-          if (u.elevation !== t.elevation && Math.abs(u.x - t.x) > 90) continue;
+          if (u.elevation !== t.elevation) continue;
           if (Math.abs(u.x - t.x) <= spec.attackRange) {
             if (spec.healRate && u.hp < u.maxHp) {
               u.hp = Math.min(u.maxHp, u.hp + spec.healRate * 0.75 * lvlMult);
@@ -190,8 +195,11 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
           });
           emitSound(state, t.faction === 'infected' ? 'pustule_burst' : 'mortar_boom', t.x, 0.72);
         } else if (targetUnit) {
+          const elevDelta =
+            getElevationOffsetY(t.elevation, t.x) - getElevationOffsetY(targetUnit.elevation, targetUnit.x);
+          const startY = Math.max(12, 44 + elevDelta);
           const dx = aimX - t.x;
-          const dy = aimY - 42;
+          const dy = aimY - startY;
           const dist = Math.max(1, Math.hypot(dx, dy));
           const isCanterlotLance = t.kind === 'solar_obelisk' || t.kind === 'desert_obelisk';
           const isPyre = t.kind === 'pyre_beacon';
@@ -206,9 +214,9 @@ export function updateTowersAndBases(state: WorldState, dt: number, rng: SeededR
                   ? 'bolt'
                   : 'bile',
             x: t.x,
-            y: 44,
+            y: startY,
             z: 0.4,
-            elevation: targetUnit.elevation, // Obelisks on the summit fire downward cleanly onto valley threats too!
+            elevation: targetUnit.elevation,
             vx: (dx / dist) * spd,
             vy: (dy / dist) * spd + (t.faction === 'infected' ? 24 : isCanterlotLance ? 0 : 4),
             gravity: isCanterlotLance || isPyre ? 0 : t.faction === 'infected' ? 75 : 15,
@@ -269,8 +277,11 @@ function updateMainBaseDefense(
 
   const isCanterlot = base.faction === 'canterlot';
   base.attackTimer = isCanterlot ? 0.72 : 0.68;
+  const elevDelta =
+    getElevationOffsetY(base.elevation, base.x) - getElevationOffsetY(target.elevation, target.x);
+  const startY = Math.max(16, 58 + elevDelta);
   const dx = target.x - base.x;
-  const dy = target.altitude + 12 - 58;
+  const dy = target.altitude + 12 - startY;
   const dist = Math.max(1, Math.hypot(dx, dy));
   const spd = isCanterlot ? 430 : base.faction === 'healthy' ? 350 : 255;
 
@@ -278,7 +289,7 @@ function updateMainBaseDefense(
     faction: base.faction,
     kind: isCanterlot ? 'gold_lance' : base.faction === 'healthy' ? 'bolt' : 'bile',
     x: base.x + (base.faction === 'healthy' ? 18 : -18),
-    y: 58,
+    y: startY,
     z: 0.42,
     elevation: target.elevation,
     vx: (dx / dist) * spd,
@@ -320,7 +331,8 @@ function findTowerUnitTarget(
   for (const u of state.units) {
     if (u.hp <= 0 || !areFactionsHostile(state, faction, u.faction)) continue;
     if (!canHitAir && u.altitude > 24) continue;
-    if (!canEngageElevation(elevation, x, u.elevation, u.x, !isWall && (elevation === 'mountain' || canHitAir))) {
+    const allowCrossElev = !isWall && (elevation === 'mountain' || (canHitAir && u.altitude > 24));
+    if (!canEngageElevation(elevation, x, u.elevation, u.x, allowCrossElev)) {
       continue;
     }
     const d = Math.abs(u.x - x);

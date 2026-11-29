@@ -4,6 +4,7 @@ import {
   MOUNTAIN_BASE_X,
   MOUNTAIN_LEFT_X,
   MOUNTAIN_RIGHT_X,
+  RAMP_FOOT_X,
   TOWER_SPECS,
   UNIT_SPECS,
 } from '../core/constants';
@@ -407,16 +408,36 @@ export function setSelectedStance(
 ): void {
   for (const u of state.units) {
     if (u.faction === faction && u.selected && u.hp > 0) {
+      if (stance === 'harvest') {
+        if (!UNIT_SPECS[u.kind].canMine) continue;
+        u.stance = 'harvest';
+        u.orderX = null;
+        u.orderElevation = undefined;
+        u.orderTargetId = null;
+        u.holdAnchorX = null;
+        u.holdAnchorElevation = undefined;
+        continue;
+      }
       u.stance = stance;
       if (stance === 'advance') {
         u.orderX = null;
         u.orderElevation = undefined;
+        u.orderTargetId = null;
         u.holdAnchorX = null;
+        u.holdAnchorElevation = undefined;
         if (faction === 'infected') u.alerted = true;
       } else if (stance === 'hold') {
         u.orderX = null;
         u.orderElevation = undefined;
+        u.orderTargetId = null;
         u.holdAnchorX = u.x;
+        u.holdAnchorElevation = u.elevation;
+      } else if (stance === 'retreat') {
+        u.orderX = null;
+        u.orderElevation = undefined;
+        u.orderTargetId = null;
+        u.holdAnchorX = null;
+        u.holdAnchorElevation = undefined;
       }
     }
   }
@@ -459,9 +480,11 @@ export function issueRightClickOrder(
     if (targetEnemyId !== null) {
       u.stance = 'advance';
       u.holdAnchorX = null;
+      u.holdAnchorElevation = undefined;
     } else {
       u.stance = 'hold';
       u.holdAnchorX = dest;
+      u.holdAnchorElevation = destElev;
     }
     if (faction === 'infected') {
       u.alerted = true;
@@ -522,9 +545,13 @@ export function triggerAbility(
   abilityId: AbilityId,
   targetX: number,
   rng: SeededRng,
+  targetElevation?: ElevationLayer,
 ): boolean {
   const check = canTriggerAbility(state, faction, abilityId);
-  if (!check.ok) return false;
+  if (!check.ok) {
+    if (state.targetingAbility === abilityId) state.targetingAbility = null;
+    return false;
+  }
 
   const spec = ABILITY_SPECS[abilityId];
   const eco = getFactionEco(state, faction);
@@ -534,6 +561,13 @@ export function triggerAbility(
   state.targetingAbility = null;
 
   const clampedX = Math.max(180, Math.min(state.worldWidth - 180, targetX));
+  const targetElev: ElevationLayer =
+    targetElevation === 'mountain' &&
+    Boolean(state.canterlotBase) &&
+    clampedX >= RAMP_FOOT_X &&
+    clampedX <= MOUNTAIN_RIGHT_X
+      ? 'mountain'
+      : 'valley';
 
   if (abilityId === 'evacuation_bell') {
     state.bunker.alarmTimer = Math.max(state.bunker.alarmTimer, 18);
@@ -550,7 +584,7 @@ export function triggerAbility(
         x: bx - 40,
         y: 230 + Math.abs(k) * 20,
         z: 0.45,
-        elevation: 'valley',
+        elevation: targetElev,
         vx: 45,
         vy: -135,
         gravity: 160,
@@ -576,6 +610,7 @@ export function triggerAbility(
       life: 7.5,
       maxLife: 7.5,
       tickTimer: 0.2,
+      elevation: targetElev,
     });
     pushChronicle(state, '🔥 Purga Incendiaria lanzada sobre el frente.', 'warn');
   } else if (abilityId === 'solar_flare') {
@@ -588,19 +623,27 @@ export function triggerAbility(
       life: 11.0,
       maxLife: 11.0,
       tickTimer: 0.2,
+      elevation: targetElev,
     });
     applyMoraleDeltaNear(state, clampedX, spec.radius + 60, 'healthy', 32);
     for (const u of state.units) {
-      if (u.faction === 'healthy' && u.hp > 0 && Math.abs(u.x - clampedX) <= spec.radius) {
+      if (
+        u.faction === 'healthy' &&
+        u.elevation === targetElev &&
+        u.hp > 0 &&
+        Math.abs(u.x - clampedX) <= spec.radius
+      ) {
         u.viralLoad = Math.max(0, u.viralLoad - 35);
       }
     }
-    for (const v of state.veins) {
-      if (v.corrupted && Math.abs(v.x - clampedX) <= spec.radius) {
-        v.corruptProgress = Math.max(0, v.corruptProgress - 55);
-        if (v.corruptProgress <= 0) {
-          v.corrupted = false;
-          spawnFloatingText(state, v.x, 28, 'VETA PURIFICADA', PAL.amberGlint, 1.4);
+    if (targetElev === 'valley') {
+      for (const v of state.veins) {
+        if (v.corrupted && Math.abs(v.x - clampedX) <= spec.radius) {
+          v.corruptProgress = Math.max(0, v.corruptProgress - 55);
+          if (v.corruptProgress <= 0) {
+            v.corrupted = false;
+            spawnFloatingText(state, v.x, 28, 'VETA PURIFICADA', PAL.amberGlint, 1.4);
+          }
         }
       }
     }
@@ -627,6 +670,7 @@ export function triggerAbility(
       life: 2.8,
       maxLife: 2.8,
       tickTimer: 0.12,
+      elevation: 'valley',
       spawnedCount: 0,
       scorched: false,
     });
@@ -639,7 +683,9 @@ export function triggerAbility(
   } else if (abilityId === 'miasma_cloud') {
     const miasmaX = state.playerFaction === 'infected' ? clampedX : Math.max(1080, clampedX);
     emitSound(state, 'build_flesh', miasmaX, 0.95);
-    addMyceliumAt(state, miasmaX, 0.35, spec.radius * 0.7);
+    if (targetElev === 'valley') {
+      addMyceliumAt(state, miasmaX, 0.35, spec.radius * 0.7);
+    }
     state.zoneEffects.push({
       id: allocateId(state),
       kind: 'miasma_cloud',
@@ -648,22 +694,25 @@ export function triggerAbility(
       life: 11.0,
       maxLife: 11.0,
       tickTimer: 0.2,
+      elevation: targetElev,
     });
     pushThreatAlert(state, miasmaX, '☣ NUBE DE MIASMA', 'warn', 4.5);
     pushChronicle(state, '☣ Una Nube de Miasma espesa envuelve el campo de batalla.', 'horror');
   } else if (abilityId === 'gate_seal') {
-    // CANTERLOT [Q]: Sello de la Puerta — fortifica Puerta Real, sana defensores y cauteriza asaltantes!
+    // CANTERLOT [Q]: Sello del Portón Real — repara estructuras heredadas (+320 HP) y barre la rampa!
     const gateNode = state.buildNodes.find((n) => n.legacyKind === 'canterlot_gate');
     const gateX = gateNode?.x ?? 1945;
     emitSound(state, 'canterlot_chime', gateX, 1.0);
-    if (gateNode) {
-      const existingGate = gateNode.tower;
-      if (existingGate) {
-        existingGate.hp = Math.min(existingGate.maxHp, existingGate.hp + 280);
-      } else {
-        buildTowerOnNode(state, gateNode, 'canterlot_gate', true);
-        if (gateNode.tower) {
-          gateNode.tower.hp = Math.round(gateNode.tower.maxHp * 0.55);
+    for (const node of state.buildNodes) {
+      if (node.elevation === 'mountain' && node.tower && node.tower.faction === 'canterlot') {
+        node.tower.hp = Math.min(node.tower.maxHp, node.tower.hp + 320);
+      }
+    }
+    if (gateNode && !gateNode.tower) {
+      if (buildTowerOnNode(state, gateNode, 'canterlot_gate', true)) {
+        const rebuilt = state.buildNodes.find((n) => n.id === gateNode.id)?.tower;
+        if (rebuilt) {
+          rebuilt.hp = Math.round(rebuilt.maxHp * 0.55);
         }
       }
     }
@@ -684,34 +733,38 @@ export function triggerAbility(
       if (u.faction === 'canterlot' && u.elevation === 'mountain') {
         u.hp = Math.min(u.maxHp, u.hp + 48);
         u.hasteTimer = Math.max(u.hasteTimer, 5.0);
-      } else if (areFactionsHostile(state, 'canterlot', u.faction) && Math.abs(u.x - gateX) <= 155) {
+      } else if (
+        areFactionsHostile(state, 'canterlot', u.faction) &&
+        (u.elevation === 'mountain' || Math.abs(u.x - RAMP_FOOT_X) <= 75) &&
+        Math.abs(u.x - gateX) <= 210
+      ) {
         damageUnit(state, u, 65, 18, 0, 'canterlot', rng, undefined, { cauterize: true, isSplash: true });
       }
     }
     spawnFloatingText(state, gateX, 52, '⚜ SELLO REAL', PAL.goldPale, 1.4, 'mountain');
-    pushChronicle(state, '⚜ ¡Sello de la Puerta activado! La entrada de la Aguja resplandece.', 'info');
+    pushChronicle(state, '⚜ ¡Sello del Portón activado! La entrada de la Aguja resplandece.', 'info');
   } else if (abilityId === 'relic_barrage') {
-    // CANTERLOT [W]: Salva de Obeliscos — 4 lanzas solares desde la Aguja!
+    // CANTERLOT [W]: Lluvia de Reliquias — 5 lanzas doradas perforantes desde la Aguja!
     emitSound(state, 'beam_purge', clampedX, 1.0);
-    for (let k = -1.5; k <= 1.5; k += 1) {
-      const bx = clampedX + k * 36;
+    for (let k = -2; k <= 2; k += 1) {
+      const bx = clampedX + k * 32;
       spawnProjectile(state, {
         faction: 'canterlot',
         kind: 'fire_bomb',
         x: bx - 18,
-        y: 250 + Math.abs(k) * 24,
+        y: 250 + Math.abs(k) * 20,
         z: 0.45,
-        elevation: 'valley',
+        elevation: targetElev,
         vx: 20,
-        vy: -190,
+        vy: -195,
         gravity: 120,
         targetX: bx,
         targetY: 2,
         targetId: null,
-        damage: 78,
+        damage: 70,
         armorPen: 18,
         viralInflict: 0,
-        splashRadius: 58,
+        splashRadius: 54,
         canHitAir: true,
         life: 1.8,
         maxLife: 1.8,
@@ -719,9 +772,9 @@ export function triggerAbility(
         cauterize: true,
       });
     }
-    pushChronicle(state, '⚜ ¡Salva de Obeliscos de Canterlot impacta el valle!', 'warn');
+    pushChronicle(state, '⚜ ¡Lluvia de Reliquias de Canterlot impacta el campo!', 'warn');
   } else if (abilityId === 'spire_deploy') {
-    // CANTERLOT [E]: Despliegue de la Aguja — teletransporta hasta 3 élites al objetivo!
+    // CANTERLOT [E]: Despliegue de la Aguja — teletransporta hasta 3 élites al sector/elevación elegidos!
     let squad = state.units.filter((u) => u.faction === 'canterlot' && u.hp > 0 && u.selected);
     if (squad.length === 0) {
       squad = state.units
@@ -732,17 +785,22 @@ export function triggerAbility(
       squad = squad.slice(0, 3);
     }
     const toMountain =
-      Boolean(state.canterlotBase) && clampedX >= MOUNTAIN_LEFT_X + 30 && clampedX <= MOUNTAIN_RIGHT_X - 30;
+      targetElevation !== undefined
+        ? targetElev === 'mountain'
+        : Boolean(state.canterlotBase) && clampedX >= MOUNTAIN_LEFT_X + 30 && clampedX <= MOUNTAIN_RIGHT_X - 30;
     const destElev: ElevationLayer = toMountain ? 'mountain' : 'valley';
     emitSound(state, 'canterlot_chime', clampedX, 1.0);
     for (let i = 0; i < squad.length; i++) {
       const u = squad[i]!;
-      u.x = Math.max(140, Math.min(state.worldWidth - 140, clampedX + (i - 1) * 22));
+      const minX = destElev === 'mountain' ? MOUNTAIN_LEFT_X + 18 : 140;
+      const maxX = destElev === 'mountain' ? MOUNTAIN_RIGHT_X - 24 : state.worldWidth - 140;
+      u.x = Math.max(minX, Math.min(maxX, clampedX + (i - 1) * 22));
       u.elevation = destElev;
       u.orderX = null;
       u.orderElevation = undefined;
       u.stance = 'hold';
       u.holdAnchorX = u.x;
+      u.holdAnchorElevation = destElev;
       u.hasteTimer = Math.max(u.hasteTimer, 5.0);
       spawnCombatVfx(state, {
         kind: 'howl_ring',
@@ -944,7 +1002,17 @@ export function triggerHeroSkill(
         damageUnit(state, e, 76, 18, 0, 'healthy', rng, hero, { isSplash: true });
         e.slowTimer = Math.max(e.slowTimer, 3.0);
         const pushDir = e.x >= hero.x ? 1 : -1;
-        e.x = Math.max(130, Math.min(state.worldWidth - 130, e.x + pushDir * 22));
+        const nextX = e.x + pushDir * 22;
+        if (e.elevation === 'mountain') {
+          if (nextX <= RAMP_FOOT_X) {
+            e.x = RAMP_FOOT_X - 4;
+            e.elevation = 'valley';
+          } else {
+            e.x = Math.min(MOUNTAIN_RIGHT_X - 20, nextX);
+          }
+        } else {
+          e.x = Math.max(130, Math.min(state.worldWidth - 130, nextX));
+        }
       }
     }
     for (const node of state.buildNodes) {
@@ -1039,7 +1107,12 @@ export function triggerHeroSkill(
     });
     if (hero.elevation === 'valley') addMyceliumAt(state, hero.x, -0.45, 155);
     for (const ally of state.units) {
-      if (ally.faction === 'healthy' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 155) {
+      if (
+        ally.faction === 'healthy' &&
+        ally.elevation === hero.elevation &&
+        ally.hp > 0 &&
+        Math.abs(ally.x - hero.x) <= 155
+      ) {
         ally.hp = Math.min(ally.maxHp, ally.hp + 50);
         if (ally.state !== 'mutating') {
           ally.viralLoad = Math.max(0, ally.viralLoad - 55);
@@ -1048,7 +1121,12 @@ export function triggerHeroSkill(
       }
     }
     for (const e of state.units) {
-      if (areFactionsHostile(state, 'healthy', e.faction) && e.hp > 0 && Math.abs(e.x - hero.x) <= 140) {
+      if (
+        areFactionsHostile(state, 'healthy', e.faction) &&
+        e.elevation === hero.elevation &&
+        e.hp > 0 &&
+        Math.abs(e.x - hero.x) <= 140
+      ) {
         damageUnit(state, e, 52, 16, 0, 'healthy', rng, hero, { cauterize: true, isSplash: true });
       }
     }
@@ -1083,13 +1161,23 @@ export function triggerHeroSkill(
       radius: 175,
     });
     for (const ally of state.units) {
-      if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 185) {
+      if (
+        ally.faction === 'canterlot' &&
+        ally.elevation === hero.elevation &&
+        ally.hp > 0 &&
+        Math.abs(ally.x - hero.x) <= 185
+      ) {
         ally.hp = Math.min(ally.maxHp, ally.hp + 70);
         ally.hasteTimer = Math.max(ally.hasteTimer, 4.5);
       }
     }
     for (const node of state.buildNodes) {
-      if (node.tower && node.tower.faction === 'canterlot' && Math.abs(node.x - hero.x) <= 220) {
+      if (
+        node.tower &&
+        node.tower.faction === 'canterlot' &&
+        node.tower.elevation === hero.elevation &&
+        Math.abs(node.x - hero.x) <= 220
+      ) {
         node.tower.hp = Math.min(node.tower.maxHp, node.tower.hp + 240);
       }
     }
@@ -1120,7 +1208,7 @@ export function triggerHeroSkill(
     });
     let healedRefugio = 0;
     for (const ally of state.units) {
-      if (ally.hp <= 0 || Math.abs(ally.x - hero.x) > 210) continue;
+      if (ally.hp <= 0 || ally.elevation !== hero.elevation || Math.abs(ally.x - hero.x) > 210) continue;
       const friendlyRefugio =
         ally.faction === 'healthy' && !areFactionsHostile(state, 'canterlot', 'healthy');
       if (ally.faction === 'canterlot' || friendlyRefugio) {
@@ -1177,16 +1265,18 @@ export function triggerHeroSkill(
       color: PAL.goldBright,
       radius: 160,
     });
-    if (hero.elevation === 'valley') addMyceliumAt(state, hero.x, -0.55, 165);
-    for (const v of state.veins) {
-      if (v.corrupted && Math.abs(v.x - hero.x) <= 210) {
-        v.corrupted = false;
-        v.corruptProgress = 0;
-        spawnFloatingText(state, v.x, 30, 'VETA PURIFICADA', PAL.goldPale, 1.4);
+    if (hero.elevation === 'valley') {
+      addMyceliumAt(state, hero.x, -0.55, 165);
+      for (const v of state.veins) {
+        if (v.corrupted && Math.abs(v.x - hero.x) <= 210) {
+          v.corrupted = false;
+          v.corruptProgress = 0;
+          spawnFloatingText(state, v.x, 30, 'VETA PURIFICADA', PAL.goldPale, 1.4);
+        }
       }
     }
     for (const u of state.units) {
-      if (u.hp <= 0 || Math.abs(u.x - hero.x) > 165) continue;
+      if (u.hp <= 0 || u.elevation !== hero.elevation || Math.abs(u.x - hero.x) > 165) continue;
       if (areFactionsHostile(state, 'canterlot', u.faction)) {
         damageUnit(state, u, 96, 26, 0, 'canterlot', rng, hero, { cauterize: true, isSplash: true });
       } else if (u.state !== 'mutating') {
@@ -1226,13 +1316,23 @@ export function triggerHeroSkill(
     });
     if (hero.elevation === 'valley') addMyceliumAt(state, hero.x, -0.5, 170);
     for (const ally of state.units) {
-      if (ally.faction === 'canterlot' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 190) {
+      if (
+        ally.faction === 'canterlot' &&
+        ally.elevation === hero.elevation &&
+        ally.hp > 0 &&
+        Math.abs(ally.x - hero.x) <= 190
+      ) {
         ally.hp = Math.min(ally.maxHp, ally.hp + 65);
         ally.hasteTimer = Math.max(ally.hasteTimer, 6.0);
       }
     }
     for (const e of state.units) {
-      if (areFactionsHostile(state, 'canterlot', e.faction) && e.hp > 0 && Math.abs(e.x - hero.x) <= 170) {
+      if (
+        areFactionsHostile(state, 'canterlot', e.faction) &&
+        e.elevation === hero.elevation &&
+        e.hp > 0 &&
+        Math.abs(e.x - hero.x) <= 170
+      ) {
         damageUnit(state, e, Math.round(94 * nightBoost), 24, 0, 'canterlot', rng, hero, {
           cauterize: true,
           isSplash: true,
@@ -1308,8 +1408,15 @@ export function triggerHeroSkill(
     const canAdd = Math.min(2, Math.max(0, state.infectedEco.populationCap + 2 - infPop));
     for (let s = 0; s < canAdd; s++) {
       const spawnX = Math.max(150, Math.min(state.worldWidth - 150, hero.x + rng.range(-36, 36)));
+      const broodElev: ElevationLayer =
+        hero.elevation === 'mountain' &&
+        state.canterlotBase &&
+        spawnX >= RAMP_FOOT_X + 12 &&
+        spawnX <= MOUNTAIN_RIGHT_X - 20
+          ? 'mountain'
+          : 'valley';
       const brood = spawnUnit(state, 'erratic', spawnX, rng, {
-        elevation: hero.elevation,
+        elevation: broodElev,
         alerted: true,
         stance: 'advance',
       });
@@ -1334,7 +1441,12 @@ export function triggerHeroSkill(
     spawnGoreBurst(state, hero.x, 14, hero.z, 18, rng, true, hero.elevation);
     applyMoraleDeltaNear(state, hero.x, 260, 'healthy', -26);
     for (const ally of state.units) {
-      if (ally.faction === 'infected' && ally.hp > 0 && Math.abs(ally.x - hero.x) <= 220) {
+      if (
+        ally.faction === 'infected' &&
+        ally.elevation === hero.elevation &&
+        ally.hp > 0 &&
+        Math.abs(ally.x - hero.x) <= 220
+      ) {
         ally.alerted = true;
         ally.frenzyTimer = Math.max(ally.frenzyTimer, 7.0);
       }
@@ -1429,7 +1541,7 @@ export function canTriggerCelestiaJudgment(
 /**
  * Awakens Princess Celestia's Sealed Solar Judgment once per match:
  * tears open the ash sky for 7.5s with a sweeping antique-gold Pillar of Judgment,
- * scorches mycelium & corpses, purges viral load, heals Refugio & Canterlot, and
+ * scorches mycelium & corpses, purges viral load, heals allies, and
  * plays the tragic Celestia <-> Luna/Twilight/Applejack dialogue!
  */
 export function triggerCelestiaJudgment(
@@ -1447,6 +1559,7 @@ export function triggerCelestiaJudgment(
   ev.timer = ev.duration;
   ev.beamX = Math.max(state.biomeRefugioEnd - 80, 980);
   ev.tickTimer = 0.05;
+  ev.invokedBy = invokedBy ?? null;
   state.stats.celestiaAwakened = true;
 
   emitSound(state, 'celestia_awakening', state.worldWidth * 0.5, 1.0);
@@ -1462,27 +1575,16 @@ export function triggerCelestiaJudgment(
     shiftCanterlotRefugioTrust(state, 25, (n, p) => notifyDiplomacyTransition(state, n, p));
   }
 
-  // Heartbreaking 2-part canonical exchange (foreshadowing v0.5 El Sol Pálido!)
-  enqueueDialogue(
-    state,
-    {
-      id: 'celestia_awakening_0',
-      speakerId: 'celestia',
-      speakerName: 'Princesa Celestia',
-      speakerTitle: 'La Portadora Sellada',
-      speakerFaction: 'canterlot',
-      listenerId: state.canterlotBase ? 'luna' : 'applejack',
-      listenerName: state.canterlotBase ? 'Princesa Luna' : 'Applejack',
-      text: 'Mis pequeñas ponis... mi sello apenas resiste el alba. Tomad este último fuego... antes de que el sol se apague.',
-      duration: 6.0,
-      tone: 'celestial',
-    },
-    { forceImmediate: true, dedupeKey: 'celestia_awakening_0' },
-  );
-
+  // Pick the most emotionally resonant living responder (Luna -> Twilight Sparkle -> Applejack)
   const hasLuna = state.units.some((u) => u.kind === 'spire_commander' && u.hp > 0);
   const hasTwi = state.units.some((u) => u.kind === 'hero_twilight' && u.hp > 0);
-  const responderId = hasLuna || state.canterlotBase ? 'luna' : hasTwi ? 'twilight_sparkle' : 'applejack';
+  const responderId = hasLuna
+    ? 'luna'
+    : hasTwi
+      ? 'twilight_sparkle'
+      : state.canterlotBase
+        ? 'luna'
+        : 'applejack';
   const responderName =
     responderId === 'luna'
       ? 'Princesa Luna'
@@ -1501,6 +1603,24 @@ export function triggerCelestiaJudgment(
       : responderId === 'twilight_sparkle'
         ? '¡Princesa Celestia! No soporte la fiebre sola allá arriba... ¡aún puedo encontrar la cura!'
         : 'Por todos los cielos... la mismísima Princesa ha partido las nubes. ¡Aprovechen la luz, muchachas!';
+
+  // Heartbreaking 2-part canonical exchange (foreshadowing v0.5 El Sol Pálido!)
+  enqueueDialogue(
+    state,
+    {
+      id: 'celestia_awakening_0',
+      speakerId: 'celestia',
+      speakerName: 'Princesa Celestia',
+      speakerTitle: 'La Portadora Sellada',
+      speakerFaction: 'canterlot',
+      listenerId: responderId,
+      listenerName: responderName,
+      text: 'Mis pequeñas ponis... mi sello apenas resiste el alba. Tomad este último fuego... antes de que el sol se apague.',
+      duration: 6.0,
+      tone: 'celestial',
+    },
+    { forceImmediate: true, dedupeKey: 'celestia_awakening_0' },
+  );
 
   enqueueDialogue(
     state,

@@ -6,6 +6,8 @@ import {
   CANTERLOT_WORLD_WIDTH,
   HEALTHY_UNIT_ORDER,
   INFECTED_UNIT_ORDER,
+  MOUNTAIN_BASE_X,
+  MOUNTAIN_RIGHT_X,
   RAMP_FOOT_X,
   getBiomeAt,
 } from '../src/core/constants';
@@ -18,6 +20,7 @@ import {
   changeCanterlotDiplomacy,
   constructTower,
   issueRightClickOrder,
+  setSelectedStance,
   trainUnit,
   triggerAbility,
   triggerCelestiaJudgment,
@@ -874,5 +877,124 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(ally.hp).toBeGreaterThan(100);
     expect(ally.viralLoad).toBeLessThan(40);
     expect(state.veins[0]!.corrupted).toBe(false);
+  });
+
+  it('v0.3.1: blocks valley ranged troops from sniping grounded Canterlot mountain units/towers/base through granite cliff', () => {
+    const state = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3401,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+    // Clear mountain obelisks so they don't shoot back during this directional cliff-snipe check
+    for (const n of state.buildNodes) {
+      if (n.elevation === 'mountain') n.tower = null;
+    }
+
+    // Place valley Spore Weaver directly underneath Canterlot Summit Base and a grounded Solar Halberdier
+    const weaver = spawnUnit(state, 'spore_weaver', MOUNTAIN_BASE_X - 40, rng, {
+      elevation: 'valley',
+      alerted: true,
+      stance: 'hold',
+    });
+    weaver.holdAnchorX = weaver.x;
+    weaver.holdAnchorElevation = 'valley';
+
+    const elite = spawnUnit(state, 'solar_halberdier', MOUNTAIN_BASE_X - 30, rng, {
+      elevation: 'mountain',
+      stance: 'hold',
+    });
+    elite.holdAnchorX = elite.x;
+    elite.holdAnchorElevation = 'mountain';
+
+    const initBaseHp = state.canterlotBase!.hp;
+    const initEliteHp = elite.hp;
+
+    advanceSeconds(state, rng, 5.0);
+
+    // Valley weaver MUST NOT damage the grounded summit elite or the summit base through 66px of cliff rock!
+    expect(elite.hp).toBe(initEliteHp);
+    expect(state.canterlotBase!.hp).toBe(initBaseHp);
+  });
+
+  it('v0.3.1: clamps flying unit corpses dying beyond eastern cliff edge safely to valley (zero floating corpses)', () => {
+    const state = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3402,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+    state.corpses = [];
+
+    // Spawn a flying Winged Stalker tagged 'mountain' past the eastern cliff drop-off
+    const flyer = spawnUnit(state, 'winged_stalker', MOUNTAIN_RIGHT_X + 60, rng, {
+      elevation: 'mountain',
+      alerted: true,
+      stance: 'hold',
+    });
+    damageUnit(state, flyer, 9999, 50, 0, 'canterlot', rng);
+
+    expect(state.corpses.length).toBeGreaterThanOrEqual(1);
+    for (const c of state.corpses) {
+      expect(c.elevation).toBe('valley');
+    }
+  });
+
+  it('v0.3.1: Celestia Solar Judgment respects diplomacy hostility and unlocks Twilight Sparkle responder dialogue', () => {
+    const state = createInitialWorldState({
+      mode: 'canterlot',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      mapPreset: 'canterlot_3way',
+      seed: 3403,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+    state.outbreakPhase = 4;
+
+    // Declare hostility between Canterlot & Refugio, deploy Twilight Sparkle (without Luna)
+    changeCanterlotDiplomacy(state, 'hostile');
+    spawnUnit(state, 'hero_twilight', 2100, rng, { elevation: 'mountain', stance: 'hold' });
+    const hostileRefugio = spawnUnit(state, 'guard', 1430, rng, { elevation: 'valley', stance: 'hold' });
+    hostileRefugio.hp = 60;
+    hostileRefugio.viralLoad = 70;
+
+    // Canterlot invokes Celestia Judgment -> Twilight Sparkle responds, and hostile Refugio troop is NOT healed!
+    expect(triggerCelestiaJudgment(state, rng, 'canterlot')).toBe(true);
+    expect(state.activeDialogue?.speakerId).toBe('celestia');
+    expect(state.activeDialogue?.listenerId).toBe('twilight_sparkle');
+    expect(state.dialogueQueue[0]?.speakerId).toBe('twilight_sparkle');
+
+    advanceSeconds(state, rng, 8.0);
+    expect(hostileRefugio.hp).toBeLessThanOrEqual(60);
+    expect(hostileRefugio.viralLoad).toBeGreaterThanOrEqual(60);
+  });
+
+  it('v0.3.1: setSelectedStance("harvest") returns Sappers to auto-mining without altering soldiers', () => {
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      seed: 3404,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+
+    const sapper = spawnUnit(state, 'sapper', 600, rng, { stance: 'hold' });
+    const guard = spawnUnit(state, 'guard', 620, rng, { stance: 'hold' });
+    sapper.selected = true;
+    sapper.orderX = 900;
+    guard.selected = true;
+
+    setSelectedStance(state, 'healthy', 'harvest');
+    expect(sapper.stance).toBe('harvest');
+    expect(sapper.orderX).toBeNull();
+    expect(guard.stance).toBe('hold');
   });
 });

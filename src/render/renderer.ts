@@ -3,6 +3,7 @@ import {
   BG_LIFE_Y,
   MOUNTAIN_LEFT_X,
   MOUNTAIN_RIGHT_X,
+  RAMP_FOOT_X,
   ROAD_TOP_Y,
   UNIT_SPECS,
   VIEW_H,
@@ -16,6 +17,19 @@ import { renderGroundAndStructures, renderSkyAndParallax } from './backgroundRen
 import { PixelLightingRenderer } from './lightingRenderer';
 import { pEllipse, pLine, px } from './pixelCanvas';
 import { PixelSpriteEngine } from './spriteRenderer';
+
+/**
+ * Shared 2x-zoom vertical viewport crop (kept 100% synchronized between GameRenderer & InputController):
+ * shifts slightly higher when focused over Peñón de Canterlot so the Summit Citadel, Obelisks,
+ * flyers, and HP bars remain completely visible and clickable at 2x zoom!
+ */
+export function getZoom2xSrcY(state: WorldState, camX: number): number {
+  const centerX = camX + VIEW_W * 0.25;
+  if (state.canterlotBase && centerX >= RAMP_FOOT_X - 40 && centerX <= MOUNTAIN_RIGHT_X + 60) {
+    return 72;
+  }
+  return 98;
+}
 
 export interface DragBoxState {
   active: boolean;
@@ -151,8 +165,13 @@ export class GameRenderer {
     for (const u of state.units) {
       if (u.hp <= 0 || u.x < camX - 52 || u.x > camX + effectiveViewW + 52) continue;
       const gy = getEntityGroundY(u.z, u.elevation, u.x);
+      // Scale behind-cliff sort smoothly by ramp climb so units meeting at the ramp mouth sort cleanly!
+      const rampClimb =
+        u.elevation === 'mountain'
+          ? Math.max(0, Math.min(1, (u.x - RAMP_FOOT_X) / Math.max(1, 150)))
+          : 0;
       drawList.push({
-        sortY: (u.elevation === 'mountain' ? gy - 120 : gy) + (u.altitude > 10 ? 340 : 0),
+        sortY: gy - rampClimb * 120 + (u.altitude > 10 ? 340 : 0),
         draw: () => {
           const sx = Math.round(u.x - camX);
           const spec = UNIT_SPECS[u.kind];
@@ -168,7 +187,7 @@ export class GameRenderer {
             gy + 1,
             u.altitude > 10 ? Math.max(5, shadowW - 3) : shadowW,
             u.altitude > 10 ? 2 : 3,
-            u.altitude > 10 ? 'rgba(11, 8, 9, 0.28)' : 'rgba(11, 8, 9, 0.5)',
+            u.altitude > 10 ? 'rgba(11, 8, 9, 0.34)' : 'rgba(11, 8, 9, 0.5)',
           );
           if (u.selected || (state.inspected.kind === 'unit' && state.inspected.id === u.id)) {
             drawSelectionRing(ctx, sx, gy, u);
@@ -177,11 +196,11 @@ export class GameRenderer {
           drawUnitStatusBars(ctx, u, sx, gy - u.altitude);
           if (u.speechGlyph) {
             const barOffset =
-              u.kind === 'apex_chimera' || u.kind === 'marble_sentinel'
+              (u.kind === 'apex_chimera' || u.kind === 'marble_sentinel'
                 ? 62
                 : spec.isHero
                   ? 50
-                  : 37;
+                  : 38) + (u.veteranRank > 0 ? 11 : 4);
             drawSpeechBadge(
               ctx,
               sx,
@@ -233,10 +252,14 @@ export class GameRenderer {
       ctx.fillText(ft.text, sx, sy);
     }
 
-    // 12. Ability Targeting Overlay
+    // 12. Ability Targeting Overlay (honors Burrow Eruption Sanctuary boundary clamp!)
     if (state.targetingAbility) {
       const spec = ABILITY_SPECS[state.targetingAbility];
-      const tx = Math.round(hoverWorldX - camX);
+      const clampedHoverX =
+        state.targetingAbility === 'burrow_eruption'
+          ? Math.max(state.biomeRefugioEnd + 60, hoverWorldX)
+          : hoverWorldX;
+      const tx = Math.round(clampedHoverX - camX);
       ctx.strokeStyle =
         spec.faction === 'canterlot'
           ? PAL.goldBright
@@ -281,7 +304,7 @@ export class GameRenderer {
     } else {
       const srcW = VIEW_W / 2;
       const srcH = VIEW_H / 2;
-      const srcY = 128;
+      const srcY = getZoom2xSrcY(state, camX);
       tctx.drawImage(this.buffer, 0, srcY, srcW, srcH, 0, 0, targetCanvas.width, targetCanvas.height);
     }
 
@@ -300,8 +323,10 @@ export class GameRenderer {
     const scale = cw / VIEW_W;
 
     const biomeX = camX + effectiveViewW * 0.5;
+    const isCanterlotView =
+      Boolean(state.canterlotBase) && biomeX >= MOUNTAIN_LEFT_X - 80 && biomeX <= MOUNTAIN_RIGHT_X + 80;
     let biomeTitle: string;
-    if (state.canterlotBase && biomeX >= MOUNTAIN_LEFT_X - 80 && biomeX <= MOUNTAIN_RIGHT_X + 80) {
+    if (isCanterlotView) {
       biomeTitle = 'BIOMA IV · PEÑÓN DE CANTERLOT';
     } else if (biomeX < state.biomeRefugioEnd) {
       biomeTitle = 'BIOMA I · EL REFUGIO';
@@ -311,15 +336,15 @@ export class GameRenderer {
       biomeTitle = 'BIOMA III · EL NIDO';
     }
     const fontPx = Math.max(10, Math.round(8 * scale));
-    const titleY = Math.max(fontPx + 4, 14 * scale);
+    const titleY = Math.max(fontPx + 4, 13 * scale);
     tctx.font = `bold ${fontPx}px monospace`;
     tctx.textAlign = 'left';
+    const titleW = tctx.measureText(biomeTitle).width;
+    tctx.fillStyle = 'rgba(11, 8, 9, 0.56)';
+    tctx.fillRect(6 * scale, titleY - fontPx, titleW + 10 * scale, fontPx + 5 * scale);
     tctx.fillStyle = PAL.ink;
     tctx.fillText(biomeTitle, 11 * scale, titleY + 1);
-    tctx.fillStyle =
-      state.canterlotBase && biomeX >= MOUNTAIN_LEFT_X - 80 && biomeX <= MOUNTAIN_RIGHT_X + 80
-        ? PAL.goldPale
-        : PAL.bone;
+    tctx.fillStyle = isCanterlotView ? PAL.goldPale : PAL.bone;
     tctx.fillText(biomeTitle, 10 * scale, titleY);
 
     if (state.tacticalPause && !state.paused && !state.winner) {
@@ -343,6 +368,7 @@ export class GameRenderer {
     let rightSlot = 0;
     const fontSz = Math.max(11, Math.round(8 * scale));
     tctx.font = `bold ${fontSz}px monospace`;
+    const alertBaseY = state.activeDialogue ? 66 : 34;
 
     for (const alert of state.threatAlerts) {
       const offLeft = alert.x < camX + 12;
@@ -355,7 +381,7 @@ export class GameRenderer {
       const bh = 18 * scale;
       const slot = offLeft ? leftSlot++ : rightSlot++;
       const bx = offLeft ? 8 * scale : cw - bw - 8 * scale;
-      const by = (34 + slot * 22) * scale;
+      const by = (alertBaseY + slot * 22) * scale;
 
       tctx.fillStyle = alert.severity === 'horror' ? 'rgba(79, 18, 21, 0.92)' : 'rgba(65, 42, 18, 0.9)';
       tctx.fillRect(bx, by, bw, bh);
@@ -725,15 +751,36 @@ function drawNightGlowingEyes(
 ): void {
   for (const u of state.units) {
     if (u.hp <= 0) continue;
-    if (u.x < camX - 20 || u.x > camX + viewW + 20) continue;
+    if (u.x < camX - 24 || u.x > camX + viewW + 24) continue;
     const gy = getEntityGroundY(u.z, u.elevation, u.x);
+    const spec = UNIT_SPECS[u.kind];
     if (u.faction === 'infected' && u.alerted) {
-      const sx = Math.round(u.x - camX) + u.facing * (u.kind === 'apex_chimera' ? 16 : 9);
-      const sy = Math.round(gy - u.altitude - (u.kind === 'apex_chimera' ? 38 : 19));
+      const ox =
+        u.kind === 'apex_chimera'
+          ? 16
+          : spec.isHero
+            ? 12
+            : u.kind === 'bloater'
+              ? 10
+              : 9;
+      const oy =
+        u.kind === 'apex_chimera'
+          ? 36
+          : spec.isHero
+            ? 24
+            : u.kind === 'bloater'
+              ? 15
+              : u.kind === 'howler'
+                ? 23
+                : 19;
+      const sx = Math.round(u.x - camX) + u.facing * ox;
+      const sy = Math.round(gy - u.altitude - oy);
       px(ctx, sx, sy, PAL.bloodBright, 2, 1);
     } else if (u.faction === 'canterlot') {
-      const sx = Math.round(u.x - camX) + u.facing * (u.kind === 'marble_sentinel' ? 13 : 9);
-      const sy = Math.round(gy - u.altitude - (u.kind === 'marble_sentinel' ? 31 : 21));
+      const ox = u.kind === 'marble_sentinel' ? 11 : spec.isHero ? 12 : 10;
+      const oy = u.kind === 'marble_sentinel' ? 32 : spec.isHero ? 25 : 21;
+      const sx = Math.round(u.x - camX) + u.facing * ox;
+      const sy = Math.round(gy - u.altitude - oy);
       px(ctx, sx, sy, PAL.goldPale, 2, 1);
     }
   }

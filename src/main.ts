@@ -90,6 +90,7 @@ function startNewMatch(opts: {
   mapPreset?: MapPreset;
 }): void {
   audio.unlock();
+  input?.resetTransientInput();
   state = createInitialWorldState(opts);
   syncSettingsFromUi();
   rng = new SeededRng(state.seed);
@@ -120,6 +121,7 @@ const hud = new HudController({
   onStartMatch: startNewMatch,
   onReturnTitle: () => {
     inGame = false;
+    input?.resetTransientInput();
     document.body.classList.remove('in-game');
     resizeCanvas();
     state = createInitialWorldState({
@@ -150,6 +152,7 @@ input = new InputController(mainCanvas, minimapCanvas, {
   getEdgeAlerts: () => renderer.edgeAlertHitboxes,
   isInGame: () => inGame,
   onUnlockAudio: () => audio.unlock(),
+  onCloseManualIfOpen: () => hud.closeManualIfOpen(),
   onTogglePauseMenu: () => hud.togglePauseModal(),
   onHudDirty: () => hud.forceRefresh(),
 });

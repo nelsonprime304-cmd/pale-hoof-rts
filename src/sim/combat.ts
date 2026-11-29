@@ -1,5 +1,6 @@
 import {
   DIFFICULTY_MODS,
+  MOUNTAIN_RIGHT_X,
   MYCELIUM_SEG_WIDTH,
   RAMP_FOOT_X,
   TOWER_SPECS,
@@ -9,6 +10,7 @@ import {
   areFactionsHostile,
   canEngageElevation,
   getAllBases,
+  getElevationOffsetY,
   getHostileBases,
   shiftCanterlotRefugioTrust,
 } from '../core/diplomacy';
@@ -94,11 +96,20 @@ export function spawnParticle(state: WorldState, p: Particle): void {
  * (Bastión, Aguja, Watchtower, Solar Obelisk, Pyre Beacon, Purifier, Heroes, Solar Ward, or Incendiary Fire).
  * Used mechanically for Night Vision, Infected Shadow-Ambush bonuses, and Spore resistance!
  */
-export function isLitAt(state: WorldState, x: number): boolean {
-  if (state.healthyBase.hp > 0 && Math.abs(state.healthyBase.x - x) <= state.healthyBase.lightRadius) {
+export function isLitAt(
+  state: WorldState,
+  x: number,
+  elevation: ElevationLayer = 'valley',
+): boolean {
+  if (
+    elevation === 'valley' &&
+    state.healthyBase.hp > 0 &&
+    Math.abs(state.healthyBase.x - x) <= state.healthyBase.lightRadius
+  ) {
     return true;
   }
   if (
+    elevation === 'mountain' &&
     state.canterlotBase &&
     state.canterlotBase.hp > 0 &&
     Math.abs(state.canterlotBase.x - x) <= state.canterlotBase.lightRadius
@@ -106,18 +117,26 @@ export function isLitAt(state: WorldState, x: number): boolean {
     return true;
   }
   for (const node of state.buildNodes) {
-    if (node.tower && (node.tower.faction === 'healthy' || node.tower.faction === 'canterlot')) {
+    if (
+      node.tower &&
+      node.elevation === elevation &&
+      (node.tower.faction === 'healthy' || node.tower.faction === 'canterlot')
+    ) {
       const r = TOWER_SPECS[node.tower.kind].lightRadius;
       if (r > 0 && Math.abs(node.x - x) <= r) return true;
     }
   }
   for (const z of state.zoneEffects) {
-    if ((z.kind === 'solar_ward' || z.kind === 'incendiary_fire') && Math.abs(z.x - x) <= z.radius + 35) {
+    if (
+      z.elevation === elevation &&
+      (z.kind === 'solar_ward' || z.kind === 'incendiary_fire') &&
+      Math.abs(z.x - x) <= z.radius + 35
+    ) {
       return true;
     }
   }
   for (const u of state.units) {
-    if ((u.faction === 'healthy' || u.faction === 'canterlot') && u.hp > 0) {
+    if (u.elevation === elevation && (u.faction === 'healthy' || u.faction === 'canterlot') && u.hp > 0) {
       const r = UNIT_SPECS[u.kind].lightRadius;
       if (r && r >= 60 && Math.abs(u.x - x) <= r) return true;
     }
@@ -419,10 +438,10 @@ export function damageUnit(
       ? DIFFICULTY_MODS[state.difficulty].enemyDamageMult
       : 1.0;
 
-  // Active Class Trait: Guard Shield Wall (+5 armor & -40% rupture splash when braced!) + Veterancy armor
+  // Active Class Trait: Guard Shield Wall (+3 armor & -32% rupture splash when braced!) + Veterancy armor
   const braced = isGuardBraced(state, target);
-  const bonusArmor = (braced ? 5 : 0) + target.veteranRank;
-  const splashMitigation = braced && opts?.isSplash ? 0.6 : 1.0;
+  const bonusArmor = (braced ? 3 : 0) + target.veteranRank;
+  const splashMitigation = braced && opts?.isSplash ? 0.68 : 1.0;
 
   const effectiveArmor = Math.max(0, spec.armor + bonusArmor - armorPen);
   const finalDamage = Math.max(2, (rawDamage * diffMult - effectiveArmor * 0.72) * splashMitigation);
@@ -511,6 +530,12 @@ export function handleUnitDeath(
     unit.elevation,
     isMarble,
   );
+  const corpseElev: ElevationLayer =
+    unit.elevation === 'mountain' &&
+    (!state.canterlotBase || unit.x < RAMP_FOOT_X + 4 || unit.x > MOUNTAIN_RIGHT_X - 14)
+      ? 'valley'
+      : unit.elevation;
+
   spawnDecal(
     state,
     unit.x,
@@ -518,17 +543,19 @@ export function handleUnitDeath(
     cauterized || isMarble ? 'scorch' : unit.faction === 'infected' ? 'viscera' : 'blood_pool',
     spec.isHero ? 17 : 10,
     rng,
-    unit.elevation,
+    corpseElev,
   );
   if (rng.chance(0.45) && !cauterized && !isMarble) {
-    spawnDecal(state, unit.x + rng.range(-8, 8), unit.z, 'bone_bits', 7, rng, unit.elevation);
+    spawnDecal(state, unit.x + rng.range(-8, 8), unit.z, 'bone_bits', 7, rng, corpseElev);
   }
 
   // Active Trait: Cauterized kills (Purifier / Solar Halberdier / Pyre Beacon / Obelisk) vaporize Bloaters cleanly!
   if (cauterized || isMarble) {
     if (cauterized) {
       state.stats.corpsesIncinerated += 1;
-      addMyceliumAt(state, unit.x, -0.1, 55);
+      if (corpseElev === 'valley') {
+        addMyceliumAt(state, unit.x, -0.1, 55);
+      }
       spawnCombatVfx(state, {
         kind: 'cauterize',
         x: unit.x,
@@ -559,7 +586,7 @@ export function handleUnitDeath(
       {
         x: unit.x,
         z: unit.z,
-        elevation: unit.elevation,
+        elevation: corpseElev,
         faction: unit.faction,
         tribe: unit.tribe,
         unitKind: unit.kind,
@@ -847,7 +874,21 @@ export function damageBase(
       state.diplomacy.canterlotRefugioStance !== 'hostile'
     ) {
       // Both Refugio and Canterlot survived and are NOT hostile -> joint Purge victory!
-      const victor: PlayableFaction = state.playerFaction === 'canterlot' ? 'canterlot' : 'healthy';
+      let victor: PlayableFaction;
+      if (state.playerFaction === 'canterlot') {
+        victor = 'canterlot';
+      } else if (state.playerFaction === 'healthy') {
+        victor = 'healthy';
+      } else {
+        // In Spectator mode, credit whichever surviving faction carried more kills/valor!
+        const cKills = state.units
+          .filter((u) => u.faction === 'canterlot')
+          .reduce((acc, u) => acc + u.kills, 0);
+        const hKills = state.units
+          .filter((u) => u.faction === 'healthy')
+          .reduce((acc, u) => acc + u.kills, 0);
+        victor = cKills > hKills ? 'canterlot' : 'healthy';
+      }
       state.winner = victor;
       state.victoryReason =
         state.diplomacy.canterlotRefugioStance === 'truce'
@@ -934,15 +975,16 @@ export function damageFauna(
         coatDark: fauna.kind === 'amber_scorpion' ? PAL.amberDark : PAL.shadow,
         maneColor: PAL.ink,
         facing: fauna.facing,
-        biomass: fauna.biomassValue,
+        biomass: Math.round(fauna.biomassValue * 0.6),
       },
       rng,
     );
     spawnDecal(state, fauna.x, fauna.z, 'blood_pool', 7, rng);
     if (attackerFaction === 'infected') {
-      state.infectedEco.primary += fauna.biomassValue;
-      state.stats.biomassHarvested += fauna.biomassValue;
-      spawnFloatingText(state, fauna.x, 16, `+${fauna.biomassValue} BIO`, PAL.bloodBright, 1.0);
+      const instantBio = Math.round(fauna.biomassValue * 0.5);
+      state.infectedEco.primary += instantBio;
+      state.stats.biomassHarvested += instantBio;
+      spawnFloatingText(state, fauna.x, 16, `+${instantBio} BIO`, PAL.bloodBright, 1.0);
     } else if (attackerFaction === 'healthy' && fauna.kind === 'amber_scorpion') {
       state.healthyEco.secondary += 15;
       state.stats.amberHarvested += 15;
@@ -962,12 +1004,17 @@ export function spawnProjectile(state: WorldState, p: Omit<Projectile, 'id'>): v
   });
 }
 
-function projectileCanHitElevation(p: Projectile, targetElev: ElevationLayer, targetX: number): boolean {
+function projectileCanHitElevation(
+  p: Projectile,
+  targetElev: ElevationLayer,
+  targetX: number,
+  targetAltitude = 0,
+): boolean {
   if (p.elevation === targetElev) return true;
-  if (p.kind === 'gold_lance' || p.kind === 'mortar' || p.kind === 'fire_bomb' || p.kind === 'spore_pod') {
-    return true;
-  }
-  if (p.canHitAir) return true;
+  // Flying targets in open sky can always be struck by AA projectiles
+  if (p.canHitAir && targetAltitude > 24) return true;
+  // High-ground Mountain projectiles can strike down into the Valley, NEVER valley shots up through 66px cliff rock!
+  if (p.elevation === 'mountain' && targetElev === 'valley') return true;
   return Math.abs(targetX - RAMP_FOOT_X) <= 72;
 }
 
@@ -1040,10 +1087,12 @@ export function updateProjectiles(state: WorldState, dt: number, rng: SeededRng)
         if (u.hp <= 0 || !areFactionsHostile(state, p.faction, u.faction)) continue;
         if (!p.canHitAir && u.altitude > 26) continue;
         if (p.splashRadius > 0 && u.altitude <= 20) continue; // ground splash handled at impact
-        if (!projectileCanHitElevation(p, u.elevation, u.x) && u.altitude <= 20) continue;
+        if (!projectileCanHitElevation(p, u.elevation, u.x, u.altitude)) continue;
         const dx = Math.abs(u.x - p.x);
-        const dy = Math.abs(u.altitude + 12 - p.y);
-        if (dx <= UNIT_SPECS[u.kind].radius + 8 && dy <= 26) {
+        const pWorldY = getElevationOffsetY(p.elevation, p.x) + p.y;
+        const uWorldY = getElevationOffsetY(u.elevation, u.x) + u.altitude + 12;
+        const dy = Math.abs(uWorldY - pWorldY);
+        if (dx <= UNIT_SPECS[u.kind].radius + 8 && dy <= 28) {
           if (p.splashRadius > 0) {
             resolveSplashImpact(state, p, rng);
           } else {
@@ -1145,7 +1194,7 @@ function resolveSplashImpact(state: WorldState, p: Projectile, rng: SeededRng): 
   for (const u of state.units) {
     if (u.hp <= 0 || !areFactionsHostile(state, p.faction, u.faction)) continue;
     if (u.altitude > 32 && !p.canHitAir) continue;
-    if (u.elevation !== p.elevation && !p.canHitAir) continue;
+    if (u.elevation !== p.elevation && !(p.canHitAir && u.altitude > 24)) continue;
     const dist = Math.abs(u.x - p.x);
     if (dist <= p.splashRadius) {
       const falloff = 1 - (dist / p.splashRadius) * 0.45;

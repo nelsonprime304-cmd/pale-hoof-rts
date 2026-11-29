@@ -1,9 +1,10 @@
+import { MOUNTAIN_RIGHT_X, RAMP_FOOT_X } from '../core/constants';
 import type { SoundEvent, WorldState } from '../core/types';
 
 /**
  * Spatial Gothic-Organic Procedural Web Audio Engine (Zero external asset dependencies).
- * - Smoothly crossfades 3 distinct biome ambiences as the camera pans:
- *   Refugio (hearth fire + low wood/murmur) | Desierto (howling sand wind) | Nido (wet organic pulse).
+ * - Smoothly crossfades up to 4 distinct biome ambiences as the camera pans:
+ *   Refugio (hearth fire) | Desierto (sand wind) | Peñón de Canterlot (high mountain cathedral gale) | Nido (wet organic pulse).
  * - Adaptive Dark Gothic Soundtrack (D harmonic minor organ/cello drone + sparse mournful bells + night war-drums).
  * - Full visceral SFX bank stereo-panned and distance-attenuated relative to camera position.
  */
@@ -16,6 +17,7 @@ export class GothicAudioEngine {
 
   private refugioGain: GainNode | null = null;
   private desertGain: GainNode | null = null;
+  private canterlotGain: GainNode | null = null;
   private nestGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
@@ -147,7 +149,29 @@ export class GothicAudioEngine {
     desSrc.start();
     desLfo.start();
 
-    // 3. Zona Infectada (El Nido): Deep throbbing organic rumble + wet resonance
+    // 3. Peñón de Canterlot (4th Biome): High cold marble-spire gale + subtle resonant cathedral hum
+    const cantSrc = ctx.createBufferSource();
+    cantSrc.buffer = this.noiseBuffer;
+    cantSrc.loop = true;
+    const cantFilter = ctx.createBiquadFilter();
+    cantFilter.type = 'bandpass';
+    cantFilter.frequency.value = 1160;
+    cantFilter.Q.value = 4.6;
+    const cantLfo = ctx.createOscillator();
+    cantLfo.frequency.value = 0.09;
+    const cantLfoGain = ctx.createGain();
+    cantLfoGain.gain.value = 180;
+    cantLfo.connect(cantLfoGain);
+    cantLfoGain.connect(cantFilter.frequency);
+    this.canterlotGain = ctx.createGain();
+    this.canterlotGain.gain.value = 0.0;
+    cantSrc.connect(cantFilter);
+    cantFilter.connect(this.canterlotGain);
+    this.canterlotGain.connect(this.ambGain);
+    cantSrc.start();
+    cantLfo.start();
+
+    // 4. Zona Infectada (El Nido): Deep throbbing organic rumble + wet resonance
     const nestOsc = ctx.createOscillator();
     nestOsc.type = 'sawtooth';
     nestOsc.frequency.value = 46;
@@ -181,14 +205,19 @@ export class GothicAudioEngine {
 
     const now = this.ctx.currentTime;
 
-    // 1. Crossfade 3-Biome spatial ambient layers smoothly by camera X!
+    // 1. Crossfade up to 4 spatial biome ambient layers smoothly by camera X!
     const refWeight = Math.max(0, Math.min(1, 1 - (camCenterX - (state.biomeRefugioEnd - 240)) / 420));
     const nestWeight = Math.max(0, Math.min(1, (camCenterX - (state.biomeDesiertoEnd - 220)) / 420));
-    const desWeight = Math.max(0, 1 - refWeight - nestWeight);
+    const canterlotCenter = (RAMP_FOOT_X + MOUNTAIN_RIGHT_X) * 0.5;
+    const canterlotWeight = state.canterlotBase
+      ? Math.max(0, Math.min(1, 1 - Math.abs(camCenterX - canterlotCenter) / 480))
+      : 0;
+    const desWeight = Math.max(0, 1 - refWeight - nestWeight) * (1 - canterlotWeight * 0.55);
     const stormBoost = state.weather === 'sandstorm' ? 1.85 : 1.0;
 
     this.refugioGain?.gain.setTargetAtTime(refWeight * 0.32, now, 0.25);
     this.desertGain?.gain.setTargetAtTime(desWeight * 0.42 * stormBoost, now, 0.25);
+    this.canterlotGain?.gain.setTargetAtTime(canterlotWeight * 0.28, now, 0.3);
     this.nestGain?.gain.setTargetAtTime(nestWeight * 0.36, now, 0.25);
 
     // 2. Adaptive Gothic Soundtrack (D harmonic minor mournful strings/organ + combat war drums)

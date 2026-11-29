@@ -408,8 +408,15 @@ body.in-game #stage-wrap {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
-.dip-label {
+.dip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   margin-left: auto;
+  flex-wrap: nowrap;
+}
+
+.dip-label {
   color: var(--gold-bright);
   font-weight: 700;
 }
@@ -458,6 +465,8 @@ body.in-game #stage-wrap {
   cursor: pointer;
   text-align: left;
   font-family: ui-monospace, Consolas, monospace;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .cmd-btn:hover:not(.disabled) {
@@ -484,9 +493,11 @@ body.in-game #stage-wrap {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 8px;
+  gap: 4px;
+  padding: 4px 7px;
   background: linear-gradient(180deg, #2d1b1b, #1a1011);
   border-color: #5e292a;
+  min-width: 0;
 }
 
 .cmd-btn.ability-btn.canterlot-btn {
@@ -545,24 +556,41 @@ body.in-game #stage-wrap {
 }
 
 .cmd-btn .cost {
-  font-size: 9px;
+  font-size: 8.5px;
   color: var(--ash);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+#btn-mute {
+  filter: grayscale(0.88) sepia(0.35);
 }
 
 .node-manage {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
+  padding: 2px 0;
 }
 
 .node-desc {
   font-size: 11px;
   color: var(--bone);
+  line-height: 1.35;
 }
 
 .node-actions {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 7px;
+  align-items: stretch;
+}
+
+.node-actions .cmd-btn {
+  padding: 6px 9px;
+  gap: 2px;
 }
 
 .legacy-note {
@@ -570,6 +598,9 @@ body.in-game #stage-wrap {
   color: var(--gold-bright);
   font-family: ui-monospace, Consolas, monospace;
   align-self: center;
+  padding: 4px 8px;
+  border: 1px solid rgba(156, 121, 54, 0.35);
+  background: rgba(24, 18, 13, 0.72);
 }
 
 .enemy-note {
@@ -959,9 +990,76 @@ body.in-game #stage-wrap {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 12px;
   color: var(--bone);
+}
+
+/* Strictly Gothic Iron & Dried-Blood Form Controls (ZERO browser-default Chrome blue!) */
+.settings-list input[type='checkbox'],
+.settings-list input[type='range'] {
+  accent-color: #8f2424;
+  cursor: pointer;
+}
+
+.settings-list input[type='range'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 144px;
+  height: 6px;
+  background: #231918;
+  border: 1px solid var(--iron-edge);
+  outline: none;
+}
+
+.settings-list input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 15px;
+  background: linear-gradient(180deg, #9d292c, #5d1417);
+  border: 1px solid #d4b26a;
+  cursor: pointer;
+}
+
+.settings-list input[type='range']::-moz-range-thumb {
+  width: 13px;
+  height: 15px;
+  background: linear-gradient(180deg, #9d292c, #5d1417);
+  border: 1px solid #d4b26a;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.settings-list input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  background: #171111;
+  border: 1px solid var(--iron-edge);
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+}
+
+.settings-list input[type='checkbox']::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  transform: scale(0);
+  background: #a82a2e;
+  box-shadow: inset 0 0 0 1px #e2d5bc;
+  transition: transform 0.1s ease-out;
+}
+
+.settings-list input[type='checkbox']:checked {
+  border-color: var(--blood-bright);
+  background: #2b1214;
+}
+
+.settings-list input[type='checkbox']:checked::before {
+  transform: scale(1);
 }
 
 .manual-header {
@@ -978,14 +1076,17 @@ body.in-game #stage-wrap {
 
 .manual-tabs {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(7, 1fr);
   gap: 5px;
   margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .manual-body {
   overflow-y: auto;
   padding-right: 4px;
+  flex: 1;
+  min-height: 0;
 }
 
 .manual-grid {
@@ -1254,6 +1355,10 @@ body.in-game #stage-wrap {
     overflow-y: auto;
   }
 
+  .modal-card.manual-card-shell {
+    overflow: hidden;
+  }
+
   .title-card h1 {
     font-size: 32px;
     letter-spacing: 0.14em;
@@ -1267,7 +1372,13 @@ body.in-game #stage-wrap {
   }
 
   .manual-tabs {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+  }
+
+  .manual-tabs .choice-btn {
+    padding: 6px 4px;
+    font-size: 9.5px;
   }
 
   .manual-grid {
@@ -1291,7 +1402,8 @@ body.in-game #stage-wrap {
     gap: 2px;
   }
 
-  .healthy-strip .stat-pill:nth-of-type(3) {
+  /* Hide Civilians pill in cramped mobile landscape — NEVER hide ÁMBAR! */
+  .healthy-strip .civs-pill {
     display: none;
   }
 
@@ -1435,6 +1547,14 @@ body.in-game #stage-wrap {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
+.ability-row.has-hero.has-celestia .cmd-btn.ability-btn {
+  padding: 4px 5px;
+}
+
+.ability-row.has-hero.has-celestia .cmd-btn.ability-btn .hk {
+  display: none;
+}
+
 .cmd-btn.ability-btn.celestia-btn {
   background: linear-gradient(180deg, #4b3516, #26190c);
   border-color: var(--gold-bright);
@@ -1444,10 +1564,6 @@ body.in-game #stage-wrap {
 .cmd-btn.ability-btn.celestia-btn .cost {
   color: var(--gold-bright);
   font-weight: 700;
-}
-
-.manual-tabs {
-  grid-template-columns: repeat(7, 1fr);
 }
 
 .hero-portrait-img {
@@ -1645,10 +1761,24 @@ body.in-game #stage-wrap {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
+  .stance-strip {
+    gap: 4px 6px;
+  }
+
+  .dip-group {
+    margin-left: 0;
+    width: 100%;
+    padding-top: 2px;
+  }
+
   .ability-row.has-hero,
   .ability-row.has-celestia,
   .ability-row.has-hero.has-celestia {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ability-row.has-hero.has-celestia .celestia-btn {
+    grid-column: 1 / -1;
   }
 
   .manual-tabs {
@@ -1686,6 +1816,11 @@ body.in-game #stage-wrap {
 @media (max-width: 960px) and (orientation: landscape) {
   .cmd-grid.nine-cols {
     grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .ability-row.has-hero.has-celestia {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 2px;
   }
 

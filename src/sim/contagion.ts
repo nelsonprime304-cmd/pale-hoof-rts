@@ -14,6 +14,7 @@ import {
   spawnGoreBurst,
   spawnParticle,
 } from './combat';
+import { triggerHeroFallDialogue } from './dialogue';
 
 /**
  * Updates live Viral Load incubation on healthy ponies, coughing symptoms,
@@ -137,7 +138,7 @@ export function updateContagionAndCorpses(
   }
 
   // 2. Corpse decay, incineration & mycelium reanimation
-  const infPop = state.units.filter((u) => u.faction === 'infected' && u.hp > 0).length;
+  let infPop = state.units.filter((u) => u.faction === 'infected' && u.hp > 0).length;
   for (let i = state.corpses.length - 1; i >= 0; i--) {
     const c = state.corpses[i]!;
     if (c.incinerated) {
@@ -176,7 +177,7 @@ export function updateContagionAndCorpses(
       c.faction === 'healthy' &&
       c.elevation === 'valley' &&
       c.tribe !== 'fauna' &&
-      !isLitAt(state, c.x) &&
+      !isLitAt(state, c.x, c.elevation) &&
       infPop < state.infectedEco.populationCap
     ) {
       const myc = getMyceliumAt(state, c.x);
@@ -217,6 +218,7 @@ export function updateContagionAndCorpses(
             stance: 'advance',
           });
           risen.hp = Math.round(risen.maxHp * 0.62);
+          infPop += 1;
           spawnGoreBurst(state, c.x, 8, c.z, 12, rng, true, c.elevation);
           spawnFloatingText(state, c.x, 22, '¡REANIMADO!', PAL.bileLight, 1.3, c.elevation);
           emitSound(state, 'mutation', c.x, 0.75);
@@ -241,6 +243,10 @@ function completeLiveMutation(state: WorldState, victim: CombatUnit, rng: Seeded
   victim.hp = 0;
   state.stats.healthyLost += 1;
   state.stats.liveMutations += 1;
+  if (UNIT_SPECS[victim.kind].isHero) {
+    triggerHeroFallDialogue(state, victim);
+    pushChronicle(state, `☠ ¡TRAGEDIA! ${victim.name} sucumbió a la infección en el frente.`, 'horror');
+  }
 
   spawnGoreBurst(state, victim.x, victim.altitude + 12, victim.z, 24, rng, true, victim.elevation);
   spawnDecal(state, victim.x, victim.z, 'viscera', 13, rng, victim.elevation);
@@ -276,7 +282,7 @@ export function executeQuarantineSacrifice(
   rng: SeededRng,
 ): boolean {
   const u = state.units.find((x) => x.id === unitId && x.hp > 0 && x.faction === 'healthy');
-  if (!u || u.viralLoad < 25) return false;
+  if (!u || u.viralLoad < 25 || UNIT_SPECS[u.kind].isHero) return false;
 
   u.hp = 0;
   state.stats.healthyLost += 1;
@@ -284,9 +290,9 @@ export function executeQuarantineSacrifice(
   state.stats.corpsesIncinerated += 1;
 
   emitSound(state, 'quarantine_exec', u.x, 0.95);
-  spawnGoreBurst(state, u.x, u.altitude + 10, u.z, 12, rng, false);
-  spawnDecal(state, u.x, u.z, 'scorch', 10, rng);
-  spawnFloatingText(state, u.x, 26, 'PURGADO', PAL.tallowBright, 1.4);
+  spawnGoreBurst(state, u.x, u.altitude + 10, u.z, 12, rng, false, u.elevation);
+  spawnDecal(state, u.x, u.z, 'scorch', 10, rng, u.elevation);
+  spawnFloatingText(state, u.x, 26, 'PURGADO', PAL.tallowBright, 1.4, u.elevation);
   applyMoraleDeltaNear(state, u.x, 120, 'healthy', -6);
   pushChronicle(
     state,
