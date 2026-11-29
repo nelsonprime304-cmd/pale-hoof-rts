@@ -4,6 +4,7 @@ import { SeededRng } from '../src/core/rng';
 import { createInitialWorldState, spawnUnit } from '../src/core/state';
 import {
   constructTower,
+  issueRightClickOrder,
   trainUnit,
   triggerAbility,
   upgradeTower,
@@ -191,7 +192,7 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     const victim2 = spawnUnit(state, 'crossbow', 1200, rng, { stance: 'hold' });
 
     victim1.viralLoad = 95;
-    advanceSeconds(state, rng, 5);
+    advanceSeconds(state, rng, 8);
     expect(state.stats.liveMutations).toBeGreaterThanOrEqual(1);
     expect(state.units.some((u) => u.faction === 'infected' && u.name.includes('(Mutado)'))).toBe(true);
 
@@ -234,9 +235,9 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
     expect(telegraph!.x).toBeGreaterThanOrEqual(BIOME_REFUGIO_END + 60);
     expect(state.units.filter((u) => u.faction === 'infected').length).toBe(prevInfCount);
 
-    // After 3.2s telegraph completes -> 3 units emerge & burrow_hole decal appears!
+    // After 3.2s telegraph completes -> 2 balanced units emerge & burrow_hole decal appears!
     advanceSeconds(state, rng, 3.2);
-    expect(state.units.filter((u) => u.faction === 'infected').length).toBeGreaterThanOrEqual(prevInfCount + 3);
+    expect(state.units.filter((u) => u.faction === 'infected').length).toBeGreaterThanOrEqual(prevInfCount + 2);
     expect(state.decals.some((d) => d.kind === 'burrow_hole')).toBe(true);
 
     expect(trainUnit(state, 'healthy', 'hero_dawn', rng)).toBe(true);
@@ -264,5 +265,30 @@ describe('PALE HOOF: LAST QUARANTINE — Core RTS Simulation', () => {
       expect(Number.isFinite(u.x)).toBe(true);
       expect(Number.isFinite(u.hp)).toBe(true);
     }
+  });
+
+  it('executes tactical orders as true RTS Attack-Move (units fight enemies along the route instead of passively marching past)', () => {
+    const state = createInitialWorldState({
+      mode: 'healthy',
+      scenario: 'first_outbreak',
+      difficulty: 'cuarentena',
+      seed: 909,
+    });
+    const rng = new SeededRng(state.seed);
+    state.units = [];
+
+    const guard = spawnUnit(state, 'guard', 1400, rng, { stance: 'hold' });
+    const crossbow = spawnUnit(state, 'crossbow', 1360, rng, { stance: 'hold' });
+    guard.selected = true;
+    crossbow.selected = true;
+
+    const enemy = spawnUnit(state, 'erratic', 1520, rng, { alerted: true, stance: 'hold' });
+
+    // Issue tactical order past the enemy (x = 2000) -> squad must engage and kill the Errático along the way!
+    issueRightClickOrder(state, 'healthy', 2000, null);
+    advanceSeconds(state, rng, 5);
+
+    expect(enemy.hp).toBeLessThanOrEqual(0);
+    expect(guard.hp).toBeGreaterThan(100);
   });
 });

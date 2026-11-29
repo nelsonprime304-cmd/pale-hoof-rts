@@ -248,9 +248,10 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
           survivor.hp = Math.round(survivor.maxHp * 0.45);
           pushChronicle(state, '🔥 La Purga Incendiaria calcinó casi toda la Eclosión Subterránea.', 'info');
         } else {
-          const toSpawn: Array<'erratic' | 'bloater'> = ['erratic', 'erratic', 'bloater'];
+          const toSpawn: Array<'erratic' | 'bloater'> =
+            state.outbreakPhase >= 2 ? ['erratic', 'bloater'] : ['erratic', 'erratic'];
           for (let k = 0; k < Math.min(toSpawn.length, capRoom); k++) {
-            spawnUnit(state, toSpawn[k]!, z.x + rng.range(-26, 26), rng, {
+            spawnUnit(state, toSpawn[k]!, z.x + rng.range(-24, 24), rng, {
               alerted: true,
               stance: 'advance',
             });
@@ -265,10 +266,10 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
     if (z.tickTimer <= 0) {
       z.tickTimer = 0.5;
       if (z.kind === 'incendiary_fire') {
-        addMyceliumAt(state, z.x, -0.07, z.radius);
+        addMyceliumAt(state, z.x, -0.08, z.radius);
         for (const u of state.units) {
           if (u.faction === 'infected' && u.hp > 0 && Math.abs(u.x - z.x) <= z.radius && u.altitude < 26) {
-            damageUnit(state, u, 14, 10, 0, 'healthy', rng, undefined, { cauterize: true });
+            damageUnit(state, u, 16, 12, 0, 'healthy', rng, undefined, { cauterize: true });
           }
         }
         for (const c of state.corpses) {
@@ -282,16 +283,16 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
         for (const u of state.units) {
           if (u.hp <= 0 || Math.abs(u.x - z.x) > z.radius) continue;
           if (u.faction === 'healthy' && u.state !== 'mutating' && u.altitude < 36) {
-            u.viralLoad = Math.min(100, u.viralLoad + 5.8 * getViralResistance(u));
+            u.viralLoad = Math.min(100, u.viralLoad + 4.4 * getViralResistance(u));
           } else if (u.faction === 'infected') {
-            u.hp = Math.min(u.maxHp, u.hp + 7);
+            u.hp = Math.min(u.maxHp, u.hp + 5.0);
           }
         }
       } else if (z.kind === 'solar_ward') {
         for (const u of state.units) {
           if (u.faction === 'healthy' && u.hp > 0 && Math.abs(u.x - z.x) <= z.radius) {
-            u.viralLoad = Math.max(0, u.viralLoad - 8);
-            u.morale = Math.min(100, u.morale + 6);
+            u.viralLoad = Math.max(0, u.viralLoad - 9);
+            u.morale = Math.min(100, u.morale + 6.5);
           }
         }
       }
@@ -304,9 +305,9 @@ function updateAbilitiesAndZones(state: WorldState, dt: number, rng: SeededRng):
 }
 
 function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): void {
-  const phaseBonus = 1 + (state.outbreakPhase - 1) * 0.14;
+  const phaseBonus = 1 + (state.outbreakPhase - 1) * 0.12;
 
-  const healthyAmberRate = 1.25 * phaseBonus;
+  const healthyAmberRate = 1.38 * phaseBonus;
   state.healthyEco.secondaryRate = Number(healthyAmberRate.toFixed(1));
   state.healthyEco.secondary += healthyAmberRate * dt;
 
@@ -324,7 +325,7 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
       v.sporeTickTimer += dt;
       if (v.sporeTickTimer >= 1.2) {
         v.sporeTickTimer = 0;
-        addMyceliumAt(state, v.x, 0.025, 65);
+        addMyceliumAt(state, v.x, 0.022, 60);
         if (rng.chance(0.6)) {
           spawnParticle(state, {
             x: v.x + rng.range(-8, 8),
@@ -344,8 +345,9 @@ function updateEconomyAndVeins(state: WorldState, dt: number, rng: SeededRng): v
     }
   }
 
-  const infBiomassRate = (4.8 + (state.isNight ? 1.1 : 0)) * phaseBonus;
-  const infSporeRate = (1.15 + state.myceliumPercent * 0.036 + corruptedCount * 1.15) * phaseBonus;
+  const extraMyc = Math.max(0, state.myceliumPercent - 20);
+  const infBiomassRate = (5.6 + (state.isNight ? 0.8 : 0)) * phaseBonus;
+  const infSporeRate = (1.25 + extraMyc * 0.028 + corruptedCount * 0.9) * phaseBonus;
   state.infectedEco.primaryRate = Number(infBiomassRate.toFixed(1));
   state.infectedEco.secondaryRate = Number(infSporeRate.toFixed(1));
   state.infectedEco.primary += infBiomassRate * dt;

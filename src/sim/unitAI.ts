@@ -180,35 +180,35 @@ function updateHealthyPonyAI(
   }
 
   // Morale dynamics (light & heroes stabilize morale; night darkness & Howlers/Apex drain it)
-  let moraleDelta = 1.6;
-  if (u.x < 780 || lit) moraleDelta += 2.6;
-  if (state.isNight && !lit && u.x > 1100) moraleDelta -= 1.8;
+  let moraleDelta = 2.2;
+  if (u.x < 780 || lit) moraleDelta += 3.2;
+  if (state.isNight && !lit && u.x > 1100) moraleDelta -= 1.3;
 
   for (const other of state.units) {
     if (other.hp <= 0 || other.id === u.id) continue;
     const d = Math.abs(other.x - u.x);
     if (other.faction === 'healthy') {
       const os = UNIT_SPECS[other.kind];
-      if (os.moraleAura && d < 160) moraleDelta += os.moraleAura * 0.35;
+      if (os.moraleAura && d < 165) moraleDelta += os.moraleAura * 0.42;
     } else if (other.faction === 'infected') {
       const os = UNIT_SPECS[other.kind];
-      if (os.fearAura && d < 185) moraleDelta -= os.fearAura * 0.42;
+      if (os.fearAura && d < 175) moraleDelta -= os.fearAura * 0.24;
     }
   }
-  if (spec.isHero) moraleDelta += 10;
+  if (spec.isHero) moraleDelta += 12;
   u.morale = Math.max(0, Math.min(100, u.morale + moraleDelta * dt));
 
-  if (u.morale < 20 && !spec.isHero) {
+  if (u.morale < 14 && !spec.isHero) {
     u.state = 'panicking';
     u.facing = -1;
-    u.vx = -speed * 1.15;
+    u.vx = -speed * 1.1;
     u.x += u.vx * dt;
     if (!u.speechGlyph && rng.chance(0.05)) {
       u.speechGlyph = '!';
       u.speechTimer = 1.0;
     }
-    if (u.x <= HEALTHY_BASE_X + 120) {
-      u.morale = Math.min(100, u.morale + 18 * dt);
+    if (u.x <= HEALTHY_BASE_X + 160) {
+      u.morale = Math.min(100, u.morale + 24 * dt);
     }
     return;
   }
@@ -225,30 +225,28 @@ function updateHealthyPonyAI(
     u.holdAnchorX = safeX;
   }
 
-  // RESPECT EXPLICIT PLAYER MOVE ORDER (`orderX`) reliably for ALL classes (including Medics & Sappers!)
-  if (u.orderX !== null && u.orderTargetId === null) {
-    const distToOrder = Math.abs(u.orderX - u.x);
-    if (distToOrder <= 14) {
-      u.orderX = null;
-      u.vx = 0;
-    } else {
-      u.state = 'moving';
-      moveUnitTowardX(u, u.orderX, speed, dt);
-      maintainFlyingAltitude(u, dt, false);
-      return;
-    }
-  }
-
   // MEDIC SUPPORT: Priority #1 = Purge high viral load, #2 = Heal HP, #3 = Safe corpse incineration!
   if (u.kind === 'medic') {
     const handled = runMedicSupportAI(state, u, speed, dt, rng);
     if (handled) return;
   }
 
-  // SAPPER ECONOMY: Auto-mine Desert Amber, repair towers, and flee immediately from Scorpions/Infected!
-  if (spec.canMine && u.stance !== 'hold' && u.orderTargetId === null) {
-    const handled = runSapperEconomyAI(state, u, speed, dt, rng);
-    if (handled) return;
+  // SAPPER ECONOMY: If explicitly ordered by player (`orderX`), march there first (unless fleeing); otherwise auto-mine/repair
+  if (spec.canMine && u.orderTargetId === null) {
+    if (u.orderX !== null) {
+      if (Math.abs(u.orderX - u.x) <= 14) {
+        u.orderX = null;
+        u.vx = 0;
+      } else {
+        u.state = 'moving';
+        moveUnitTowardX(u, u.orderX, speed, dt);
+        return;
+      }
+    }
+    if (u.stance !== 'hold') {
+      const handled = runSapperEconomyAI(state, u, speed, dt, rng);
+      if (handled) return;
+    }
   }
 
   // SIGHT RANGE (reduced in desert sandstorms or unlit Blood Moon darkness!)
@@ -257,8 +255,8 @@ function updateHealthyPonyAI(
   if (state.isNight && !lit) sightMod *= 0.82;
   const effectiveSight = spec.sightRange * sightMod;
 
-  // Hold Leash: if standing in Hold stance, don't chase >115px away from holdAnchorX!
-  const holdAnchor = u.stance === 'hold' ? (u.holdAnchorX ?? u.x) : null;
+  // Hold Leash: only applies once unit has reached its destination (`orderX === null`)!
+  const holdAnchor = u.stance === 'hold' && u.orderX === null ? (u.holdAnchorX ?? u.x) : null;
   if (holdAnchor !== null && Math.abs(u.x - holdAnchor) > 115) {
     u.state = 'moving';
     moveUnitTowardX(u, holdAnchor, speed, dt);
@@ -384,6 +382,19 @@ function updateHealthyPonyAI(
   }
 
   maintainFlyingAltitude(u, dt, false);
+  // True RTS Attack-Move destination: advance toward `orderX` whenever path ahead is clear!
+  if (u.orderX !== null) {
+    if (Math.abs(u.orderX - u.x) <= 14) {
+      u.orderX = null;
+      u.vx = 0;
+      if (u.stance === 'hold') u.holdAnchorX = u.x;
+    } else {
+      u.state = 'moving';
+      moveUnitTowardX(u, u.orderX, speed, dt);
+    }
+    return;
+  }
+
   if (u.stance === 'advance') {
     u.state = 'moving';
     moveUnitTowardX(u, INFECTED_BASE_X - 42, speed, dt);
@@ -431,17 +442,30 @@ function runMedicSupportAI(
   if (urgentPatient) {
     const dist = Math.abs(urgentPatient.x - u.x);
     u.facing = urgentPatient.x >= u.x ? 1 : -1;
-    if (dist <= 82) {
+    if (dist <= 96) {
       u.vx = 0;
       const purging = urgentPatient.viralLoad > 0;
       u.state = purging ? 'purging' : 'healing';
       if (u.attackTimer <= 0) {
-        u.attackTimer = 0.85;
-        urgentPatient.hp = Math.min(urgentPatient.maxHp, urgentPatient.hp + 17);
+        u.attackTimer = 0.8;
+        urgentPatient.hp = Math.min(urgentPatient.maxHp, urgentPatient.hp + 22);
         if (purging) {
-          urgentPatient.viralLoad = Math.max(0, urgentPatient.viralLoad - 25);
+          urgentPatient.viralLoad = Math.max(0, urgentPatient.viralLoad - 34);
         }
-        urgentPatient.morale = Math.min(100, urgentPatient.morale + 5);
+        urgentPatient.morale = Math.min(100, urgentPatient.morale + 7);
+        // Secondary quarantine mist lightly cleanses nearby squadmates around the patient
+        for (const near of state.units) {
+          if (
+            near.id !== urgentPatient.id &&
+            near.faction === 'healthy' &&
+            near.hp > 0 &&
+            near.state !== 'mutating' &&
+            Math.abs(near.x - urgentPatient.x) <= 46
+          ) {
+            if (near.viralLoad > 0) near.viralLoad = Math.max(0, near.viralLoad - 6);
+            if (near.hp < near.maxHp) near.hp = Math.min(near.maxHp, near.hp + 4);
+          }
+        }
         emitSound(state, 'heal_chime', u.x, 0.45);
         spawnCombatVfx(state, {
           kind: 'heal_beam',
@@ -638,18 +662,8 @@ function updateInfectedPonyAI(
   const spec = UNIT_SPECS[u.kind];
   const speed = getEffectiveSpeed(state, u);
 
-  // Explicit player move order works cleanly for Infected too!
-  if (u.orderX !== null && u.orderTargetId === null) {
-    if (Math.abs(u.orderX - u.x) <= 14) {
-      u.orderX = null;
-      u.vx = 0;
-    } else {
-      u.state = 'moving';
-      u.alerted = true;
-      moveUnitTowardX(u, u.orderX, speed, dt);
-      maintainFlyingAltitude(u, dt, false);
-      return;
-    }
+  if (u.orderX !== null) {
+    u.alerted = true;
   }
 
   // Local Pheromone Beacon check (strictly within 560px radius, not map-wide!)
@@ -698,11 +712,11 @@ function updateInfectedPonyAI(
         } else {
           u.state = 'feeding';
           u.vx = 0;
-          const bite = Math.min(c.biomassRemaining, 11 * dt);
+          const bite = Math.min(c.biomassRemaining, 10 * dt);
           c.biomassRemaining -= bite;
-          u.hp = Math.min(u.maxHp, u.hp + bite * 1.4);
-          state.infectedEco.primary += bite * 0.75;
-          state.stats.biomassHarvested += bite * 0.75;
+          u.hp = Math.min(u.maxHp, u.hp + bite * 1.25);
+          state.infectedEco.primary += bite * 0.55;
+          state.stats.biomassHarvested += bite * 0.55;
           if (rng.chance(0.1)) {
             spawnParticle(state, {
               x: c.x,
@@ -799,10 +813,10 @@ function updateInfectedPonyAI(
         color: PAL.bloodBright,
         radius: 105,
       });
-      applyMoraleDeltaNear(state, u.x, 195, 'healthy', -13);
+      applyMoraleDeltaNear(state, u.x, 185, 'healthy', -8);
       for (const ally of state.units) {
-        if (ally.faction === 'infected' && ally.hp > 0 && Math.abs(ally.x - u.x) < 155) {
-          ally.frenzyTimer = Math.max(ally.frenzyTimer, 3.2);
+        if (ally.faction === 'infected' && ally.hp > 0 && Math.abs(ally.x - u.x) < 140) {
+          ally.frenzyTimer = Math.max(ally.frenzyTimer, 2.2);
           ally.alerted = true;
         }
       }
@@ -850,6 +864,18 @@ function updateInfectedPonyAI(
   }
 
   maintainFlyingAltitude(u, dt, false);
+  // True RTS Attack-Move destination for Infected orders!
+  if (u.orderX !== null) {
+    if (Math.abs(u.orderX - u.x) <= 14) {
+      u.orderX = null;
+      u.vx = 0;
+    } else {
+      u.state = 'moving';
+      moveUnitTowardX(u, u.orderX, speed, dt);
+    }
+    return;
+  }
+
   if (localBeacon) {
     if (Math.abs(localBeacon.x - u.x) > 34) {
       u.state = 'moving';

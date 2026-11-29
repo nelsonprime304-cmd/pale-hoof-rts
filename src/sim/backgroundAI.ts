@@ -241,8 +241,9 @@ export function updateCivilians(state: WorldState, dt: number, rng: SeededRng): 
   state.stats.civiliansAlive = aliveCount;
 
   // Civilian-driven Healthy Supplies income rate!
-  // Emergency garrison rations + active calm civilians hauling/working in Sanctuary
-  const baseSuppliesRate = 5.4 + activeWorkers * 0.72;
+  // Resilient garrison rations (6.2/s floor) + calm civilian crate/work bonus (~8.2/s calm)
+  const phaseBonus = 1 + (state.outbreakPhase - 1) * 0.08;
+  const baseSuppliesRate = (6.2 + activeWorkers * 0.35) * phaseBonus;
   state.healthyEco.primaryRate = Number(baseSuppliesRate.toFixed(1));
   state.healthyEco.primary += baseSuppliesRate * dt;
 }

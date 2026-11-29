@@ -323,7 +323,7 @@ export function issueRightClickOrder(
     state,
     clampedX,
     36,
-    targetEnemyId ? '¡FUEGO CONCENTRADO!' : 'MOVER',
+    targetEnemyId ? '¡FUEGO CONCENTRADO!' : 'AVANZAR',
     targetEnemyId ? PAL.bloodBright : PAL.parchment,
     0.85,
   );
@@ -457,12 +457,12 @@ export function triggerAbility(
     pushChronicle(state, '☀ Faro Solar de Cuarentena encendido: oscuridad rasgada y contagio purgado.', 'info');
   } else if (abilityId === 'hysteria_shriek') {
     emitSound(state, 'hysteria_shriek', INFECTED_BASE_X, 1.0);
-    applyMoraleDeltaNear(state, 1800, 3600, 'healthy', -12);
+    applyMoraleDeltaNear(state, 1800, 3600, 'healthy', -8);
     // Buffs active frontline / alerted infected without breaking calm wall-bonking goofballs deep inside the Nest!
     for (const u of state.units) {
       if (u.faction === 'infected' && u.hp > 0 && (u.alerted || u.x < 2520)) {
         u.alerted = true;
-        u.frenzyTimer = Math.max(u.frenzyTimer, 6.5);
+        u.frenzyTimer = Math.max(u.frenzyTimer, 5.2);
       }
     }
     pushChronicle(state, '☠ ¡GRITO DE HISTERIA! La horda del frente entra en frenesí.', 'horror');

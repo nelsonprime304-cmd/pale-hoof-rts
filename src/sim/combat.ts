@@ -232,6 +232,8 @@ export function isGuardBraced(state: WorldState, u: CombatUnit): boolean {
 export function getViralResistance(u: CombatUnit): number {
   if (u.kind === 'purifier' || u.kind === 'hero_crown') return 0.35;
   if (u.kind === 'hero_dawn') return 0.4;
+  if (u.kind === 'medic') return 0.65;
+  if (u.kind === 'guard') return 0.72;
   return 1.0;
 }
 
@@ -281,9 +283,9 @@ export function damageUnit(
     const resistance = getViralResistance(target) * splashMitigation;
     const prev = target.viralLoad;
     target.viralLoad = Math.min(100, target.viralLoad + viralInflict * resistance);
-    if (prev < 30 && target.viralLoad >= 30) {
+    if (prev < 38 && target.viralLoad >= 38) {
       spawnFloatingText(state, target.x, 22, 'CONTAGIO', PAL.bileLight, 1.0);
-    } else if (prev < 65 && target.viralLoad >= 65) {
+    } else if (prev < 70 && target.viralLoad >= 70) {
       spawnFloatingText(state, target.x, 26, '¡CRÍTICO!', PAL.bloodBright, 1.3);
       pushThreatAlert(state, target.x, 'CONTAGIO CRÍTICO', 'warn', 4.5);
       pushChronicle(
@@ -296,7 +298,7 @@ export function damageUnit(
 
   // Slight morale loss when struck
   if (target.faction === 'healthy') {
-    target.morale = Math.max(0, target.morale - Math.min(9, finalDamage * 0.17));
+    target.morale = Math.max(0, target.morale - Math.min(7, finalDamage * 0.13));
   }
 
   spawnGoreBurst(
@@ -385,10 +387,10 @@ export function handleUnitDeath(
 
   if (unit.faction === 'healthy') {
     state.stats.healthyLost += 1;
-    applyMoraleDeltaNear(state, unit.x, 140, 'healthy', spec.isHero ? -28 : -8);
+    applyMoraleDeltaNear(state, unit.x, 135, 'healthy', spec.isHero ? -24 : -7);
     emitSound(state, 'flesh_tear', unit.x, 0.85);
     if (killerFaction === 'infected') {
-      const instantBio = Math.round(spec.biomassValue * 0.42);
+      const instantBio = Math.round(spec.biomassValue * 0.22);
       state.infectedEco.primary += instantBio;
       state.stats.biomassHarvested += instantBio;
     }
@@ -398,6 +400,9 @@ export function handleUnitDeath(
   } else {
     state.stats.infectedSlain += 1;
     emitSound(state, cauterized ? 'incinerate' : 'flesh_tear', unit.x, 0.72);
+    if (killerFaction === 'healthy' && spec.isHero) {
+      state.healthyEco.primary += 20;
+    }
     if (spec.isHero) {
       pushChronicle(state, `⚔ ${spec.name} ha sido abatido entre restos purulentos.`, 'info');
       applyMoraleDeltaNear(state, unit.x, 300, 'healthy', 18);
@@ -406,13 +411,13 @@ export function handleUnitDeath(
 
   // Pustule rupture splash on Bloater / Apex Chimera death (prevented if Cauterized!)
   if (spec.rupturesOnDeath && !cauterized) {
-    const splashRad = unit.kind === 'apex_chimera' ? 96 : 68;
-    const splashDmg = unit.kind === 'apex_chimera' ? 72 : 42;
-    const splashViral = unit.kind === 'apex_chimera' ? 42 : 30;
+    const splashRad = unit.kind === 'apex_chimera' ? 94 : 65;
+    const splashDmg = unit.kind === 'apex_chimera' ? 60 : 34;
+    const splashViral = unit.kind === 'apex_chimera' ? 32 : 22;
 
     emitSound(state, 'pustule_burst', unit.x, 1.0);
     spawnDecal(state, unit.x, unit.z, 'bile_stain', 18, rng);
-    addMyceliumAt(state, unit.x, 0.22, 65);
+    addMyceliumAt(state, unit.x, 0.19, 62);
 
     // Upward exploding pustule fountain (+vy!)
     for (let i = 0; i < 26; i++) {
